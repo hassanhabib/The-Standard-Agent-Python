@@ -68,6 +68,7 @@ from standard_agents.services.managements._budgets import (
     COST_BUDGET_MESSAGE,
     TIME_BUDGET_MESSAGE,
     TOKEN_BUDGET_MESSAGE,
+    budget_exceeded,
     circles_message,
     stopped_failure)
 from standard_agents.services.managements._citations import is_citing_knowledge, with_citations
@@ -580,7 +581,9 @@ class RunManagementService:
         # caller receives, so filtering a stream to Response equals what process_prompt returns.
         if context.status is AgentStatus.AWAITING_APPROVAL:
             await run_events.write(AgentStreamEvent(
-                AgentStreamEventType.STATUS, "an act is waiting for approval; the run is held"))
+                AgentStreamEventType.STATUS,
+                "an act is waiting for approval; the run is held",
+                signal=_approval_required(context)))
 
         if context.status in _ANSWERING_STATUSES and context.result:
             await run_events.write(
@@ -599,7 +602,11 @@ class RunManagementService:
         said something it never said (SPEC.md 4.10, 4.11).
         """
         await self.logging_broker.log_outcome(f"stopped: {stopped_because}")
-        await run_events.write(AgentStreamEvent(AgentStreamEventType.STATUS, stopped_because))
+
+        await run_events.write(AgentStreamEvent(
+            AgentStreamEventType.STATUS,
+            stopped_because,
+            signal=budget_exceeded(stopped_because)))
         context = dataclasses.replace(context, status=AgentStatus.FAILED)
 
         # A run that stopped without delivering an answer may have left effects behind
@@ -1154,6 +1161,18 @@ class RunManagementService:
         await self._record_session_with_retry(
             context.session_id,
             lambda existing: completed(context, existing, _current_run_id()))
+
+
+def _approval_required(context: AgentContext) -> AgentSignal:
+    """The act held for a person, named, with the call id the model minted for it."""
+    tool_name = (
+        context.pending_effect.tool_name if context.pending_effect is not None
+        else context.direction_type)
+
+    return AgentSignal(
+        AgentSignalKind.APPROVAL_REQUIRED,
+        (tool_name,),
+        call_id=context.tool_call_id or None)
 
 
 async def _signal_offering(run: AgentRun, offering: tuple[str, ...] | None) -> None:
