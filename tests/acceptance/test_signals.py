@@ -16,6 +16,7 @@ vocabulary, at the moment it is made.
 
 import pytest
 
+from standard_agents.brokers.approvals.approval_broker import ApprovalDecision
 from standard_agents.models.brokers.generators.v1.conversation import (
     GenerationResult,
     ModelToolCall)
@@ -26,6 +27,8 @@ from standard_agents.models.clients.agents.agent_stream_event import AgentStream
 from standard_agents.models.clients.agents.agent_stream_event_type import AgentStreamEventType
 from standard_agents.models.clients.agents.prompt_request import PromptRequest
 from standard_agents.models.foundations.skills.skill import Skill
+from standard_agents.models.orchestrations.effects.authorization_decision import (
+    AuthorizationDecision)
 from standard_agents.standard_agent import StandardAgent
 from standard_agents.tools.tool import Tool
 
@@ -468,3 +471,95 @@ async def test_should_not_signal_an_act_the_ledger_replayed():
         "a replay that does not perform the act again did not start one")
 
     assert _kinds(events).count(AgentSignalKind.TOOL_COMPLETED) == 1
+
+
+def _asks_for_the_tool_once(tool_name: str):
+    calls = 0
+
+    async def brain(system_prompt, user_prompt):
+        nonlocal calls
+        calls += 1
+
+        return f"ACTION: {tool_name}: now" if calls == 1 else "FINAL: done another way"
+
+    return brain
+
+
+def _denials(events: list[AgentStreamEvent]) -> list[AgentStreamEvent]:
+    return _signalled(events, AgentSignalKind.TOOL_DENIED)
+
+
+async def test_should_signal_a_tool_selection_withheld_as_denied_by_selection():
+    # given
+    async def select(task, described_tool_names):
+        return ["calculator"]
+
+    weather = _ScriptedTool("weather", "sunny")
+
+    agent = (_agent(_asks_for_the_tool_once("weather"))
+        .tool(_ScriptedTool("calculator", "4"))
+        .tool(weather)
+        .on_select_tools(select)
+        .enforce_selection())
+
+    # when
+    events = await _drain(agent, "what is the weather?")
+
+    # then
+    denials = _denials(events)
+
+    assert weather.runs == 0
+    assert [denial.signal for denial in denials] == [
+        AgentSignal(AgentSignalKind.TOOL_DENIED, ("weather",), reason="selection")]
+
+    assert denials[0].content == "tool denied: weather (selection)"
+    assert AgentSignalKind.TOOL_STARTED not in _kinds(events), "a denied act never starts"
+
+
+async def test_should_signal_a_tool_the_policy_refused_as_denied_by_policy():
+    # given
+    async def authorize(effect):
+        return AuthorizationDecision.deny("not on weekends")
+
+    weather = _ScriptedTool("weather", "sunny")
+    agent = _agent(_asks_for_the_tool_once("weather")).tool(weather).on_policy(authorize)
+
+    # when
+    events = await _drain(agent, "what is the weather?")
+
+    # then
+    denials = _denials(events)
+
+    assert weather.runs == 0
+    assert [denial.signal for denial in denials] == [
+        AgentSignal(AgentSignalKind.TOOL_DENIED, ("weather",), reason="policy")]
+
+    assert denials[0].content == "tool denied: weather (policy)"
+
+    carried = " ".join(denial.content for denial in denials)
+    assert "weekends" not in carried, "the reason is a word from a closed set, not the policy's text"
+
+
+async def test_should_signal_an_act_the_authority_refused_as_denied_by_the_perimeter():
+    # given
+    async def request(effect):
+        return ApprovalDecision.DENIED
+
+    transfer = _ScriptedTool("transfer", "sent")
+
+    agent = (_agent(_asks_for_the_tool_once("transfer"))
+        .tool(transfer)
+        .require_approval("transfer")
+        .on_approval(request))
+
+    # when
+    events = await _drain(agent, "send the money")
+
+    # then
+    denials = _denials(events)
+
+    assert transfer.runs == 0
+    assert [denial.signal for denial in denials] == [
+        AgentSignal(AgentSignalKind.TOOL_DENIED, ("transfer",), reason="perimeter")]
+
+    assert denials[0].content == "tool denied: transfer (perimeter)"
