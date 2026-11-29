@@ -117,3 +117,61 @@ async def test_should_signal_the_gate_refusing_the_request():
         "the prose stays what it was: a consumer that reads only text reads what it read before")
 
     assert refusals[0].signal == AgentSignal(AgentSignalKind.GATE_REFUSED)
+
+
+async def test_should_signal_the_gate_accepting_the_request_once_per_run():
+    # given
+    calls = 0
+
+    async def brain(system_prompt, user_prompt):
+        nonlocal calls
+        calls += 1
+
+        return "ACTION: calculator: 2+2" if calls == 1 else "FINAL: 4"
+
+    async def gate(gate_rubric, user_input):
+        return "ACCEPT"
+
+    agent = _agent(brain).on_gate(gate).tool(_ScriptedTool("calculator", "4"))
+
+    # when
+    events = await _drain(agent, "what is 2+2?")
+
+    # then
+    acceptances = _signalled(events, AgentSignalKind.GATE_ACCEPTED)
+
+    assert len(acceptances) == 1, (
+        "two turns, one screening: the verdict is remembered for the run, and a request "
+        "screened once is accepted once")
+
+    assert acceptances[0].type is AgentStreamEventType.STATUS
+
+    assert acceptances[0].content == "gate accepted the request", (
+        "a moment that had no prose before is voiced in a short machine-voiced line")
+
+    assert acceptances[0].signal == AgentSignal(AgentSignalKind.GATE_ACCEPTED)
+    assert _kinds(events)[0] is AgentSignalKind.GATE_ACCEPTED, "the gate decides first"
+
+    answer = "".join(
+        stream_event.content for stream_event in events
+        if stream_event.type is AgentStreamEventType.RESPONSE)
+
+    assert answer == "4", "a signal is never part of the answer"
+
+
+async def test_should_signal_a_routing_gate_as_accepting_the_request():
+    # given
+    async def brain(system_prompt, user_prompt):
+        return "FINAL: routed"
+
+    async def gate(gate_rubric, user_input):
+        return "ROUTE: billing"
+
+    agent = _agent(brain).on_gate(gate)
+
+    # when
+    events = await _drain(agent, "why was I charged twice?")
+
+    # then
+    assert _kinds(events).count(AgentSignalKind.GATE_ACCEPTED) == 1, (
+        "a route is a verdict that lets the request in, with a label riding along")
