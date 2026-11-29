@@ -16,6 +16,8 @@ from typing import TypeVar
 from standard_agents.brokers.approvals.approval_broker import ApprovalDecision
 from standard_agents.brokers.loggings.logging_broker import LoggingBroker
 from standard_agents.models.brokers.effects.effect_record import EffectRecord
+from standard_agents.models.clients.agents.agent_signal import AgentSignal
+from standard_agents.models.clients.agents.agent_signal_kind import AgentSignalKind
 from standard_agents.models.coordinations.directions.perimeter_policy import PerimeterPolicy
 from standard_agents.models.foundations.external_tools.exceptions import (
     ExternalToolDependencyException,
@@ -330,6 +332,21 @@ class DirectionCoordinationService:
                 await self.logging_broker.log_process(
                     "Direction", f"Approval → APPROVED '{effect.tool_name}'")
 
+        # Said once the act is certain to be performed: denied, held and replayed acts never
+        # start (SPEC.md 4.14.2). A reader gone before it is said leaves the act unperformed,
+        # so its claim is given back exactly as a held act's is.
+        try:
+            await _signal(
+                f"tool started: {effect.tool_name}",
+                AgentSignal(
+                    AgentSignalKind.TOOL_STARTED,
+                    (effect.tool_name,),
+                    call_id=_call_id(context)))
+        except BaseException:
+            await self.perimeter_service.release_claim(effect)
+
+            raise
+
         # 4: execute. A tool that throws leaves the world in an unknown state, and the ledger
         # says so: the claim is marked failed, never released, so a repeat is held rather than
         # performed blind (F-08). A cancelled tool is in that state too, as the C# catches its
@@ -359,6 +376,15 @@ class DirectionCoordinationService:
 
         # 5: record the outcome, before the loop advances
         await self.perimeter_service.record_outcome(effect, output)
+
+        # Said once the outcome is recorded, so a reader leaving here cannot cost the ledger
+        # the record of an act that happened.
+        await _signal(
+            f"tool completed: {effect.tool_name}",
+            AgentSignal(
+                AgentSignalKind.TOOL_COMPLETED,
+                (effect.tool_name,),
+                call_id=_call_id(context)))
 
         await self.logging_broker.log_payload(
             "Direction", f"Tool '{effect.tool_name}' input", context.payload, detail=True)
@@ -585,6 +611,19 @@ def _replayed(tool_name: str, outcome: str) -> str:
         f"{outcome}\n\n[{tool_name} already ran in this run with the same arguments, and this "
         "is what it said then. Asking again returns this same answer. Use it and do something "
         "else.]")
+
+
+async def _signal(content: str, signal: AgentSignal) -> None:
+    """Say what Direction decided on the run's events, when the run has any (SPEC.md 4.14.2)."""
+    run = AgentRun.current()
+
+    if run is not None:
+        await run.signal(content, signal)
+
+
+def _call_id(context: AgentContext) -> str | None:
+    """The id the model minted for this call; the text protocol mints none."""
+    return context.tool_call_id or None
 
 
 def _current_run_id() -> str:
