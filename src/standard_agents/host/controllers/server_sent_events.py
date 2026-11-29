@@ -12,6 +12,7 @@ guarantees, carried out to the protocol.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import AsyncIterator
 
@@ -42,6 +43,26 @@ def to_server_sent_event(stream_event: AgentStreamEvent) -> str:
 
     frame = [f"event: {event_name}\n"]
     frame.extend(f"data: {content_line}\n" for content_line in content_lines)
+
+    # A signal rides its Status frame as a field of its own, one line of JSON (SPEC.md 4.14.2).
+    # An SSE client ignores a field it does not know, so one that reads only the event name and
+    # its data reads exactly what it read before.
+    if stream_event.signal is not None:
+        frame.append(f"signal: {_signal_json(stream_event)}\n")
+
     frame.append("\n")
 
     return "".join(frame)
+
+
+def _signal_json(stream_event: AgentStreamEvent) -> str:
+    """The signal in camelCase, compact, as the C# host writes it."""
+    signal = stream_event.signal
+
+    return json.dumps(
+        {
+            "kind": signal.kind.value,
+            "subjects": list(signal.subjects),
+            "callId": signal.call_id,
+            "reason": signal.reason},
+        separators=(",", ":"))
