@@ -395,6 +395,10 @@ class RunManagementService:
             with self.telemetry_broker.start_run(session_id) or nullcontext():
                 run = AgentRun.current()
 
+                # Every decision below is said on this run's events, wherever it is made
+                # (SPEC.md 4.14.2).
+                run.signal_writer = run_events.write
+
                 # The prompt rides the run, so a handoff template's {prompt} can ground a
                 # sub-agent in the real goal (SPEC.md 6.1).
                 run.prompt = prompt

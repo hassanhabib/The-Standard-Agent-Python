@@ -6,12 +6,16 @@
 import asyncio
 import threading
 import uuid
+from collections.abc import Awaitable, Callable
 from contextvars import ContextVar, Token
 from datetime import datetime, timezone
 from types import TracebackType
 
 from standard_agents.models.brokers.mcps.mcp_tool import McpTool
 from standard_agents.models.clients.agents.agent_outcome import AgentOutcome
+from standard_agents.models.clients.agents.agent_signal import AgentSignal
+from standard_agents.models.clients.agents.agent_stream_event import AgentStreamEvent
+from standard_agents.models.clients.agents.agent_stream_event_type import AgentStreamEventType
 from standard_agents.models.loggings.performed_effect import PerformedEffect
 from standard_agents.models.orchestrations.effects.risk_level import RiskLevel
 
@@ -77,6 +81,12 @@ class AgentRun:
         # before selection. Empty when there are none.
         self.remote_tools: tuple[McpTool, ...] = ()
 
+        # Where this run's signals go (SPEC.md 4.14.2): the loop's events, set by the loop when
+        # the run begins. A decision is made wherever it is made, in Data, Direction or at the
+        # wire, and only the loop holds the events, so the run carries the way to them. None
+        # outside a loop: a signal raised where nobody reads the events goes nowhere.
+        self.signal_writer: Callable[[AgentStreamEvent], Awaitable[None]] | None = None
+
     @staticmethod
     def current() -> "AgentRun | None":
         """The run active on this flow, or None outside a run."""
@@ -127,6 +137,18 @@ class AgentRun:
         rather than faulting.
         """
         return cls(uuid.uuid4().hex)
+
+    async def signal(self, content: str, signal: AgentSignal) -> None:
+        """Say what the loop decided, as a status event carrying the signal (SPEC.md 4.14.2).
+
+        The content is the short machine-voiced line a person reads; the signal is the same
+        moment as data. Nothing is said when the run has no events to say it on.
+        """
+        if self.signal_writer is None:
+            return
+
+        await self.signal_writer(
+            AgentStreamEvent(AgentStreamEventType.STATUS, content, signal=signal))
 
     def next_sequence(self) -> int:
         """The next record number for this run: monotonic, starting at zero."""

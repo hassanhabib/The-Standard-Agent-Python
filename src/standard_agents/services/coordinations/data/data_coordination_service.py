@@ -12,6 +12,8 @@ from contextlib import asynccontextmanager
 from standard_agents.brokers.loggings.logging_broker import LoggingBroker
 from standard_agents.models.brokers.mcps.mcp_tool import McpTool
 from standard_agents.models.brokers.sessions.agent_session import AgentSession
+from standard_agents.models.clients.agents.agent_signal import AgentSignal
+from standard_agents.models.clients.agents.agent_signal_kind import AgentSignalKind
 from standard_agents.models.foundations.knowledges.exceptions import (
     KnowledgeDependencyException,
     KnowledgeServiceException,
@@ -24,6 +26,7 @@ from standard_agents.models.foundations.memories.exceptions import (
 from standard_agents.models.foundations.skills.exceptions import (
     SkillDependencyException,
     SkillServiceException)
+from standard_agents.models.loggings.agent_run import AgentRun
 from standard_agents.models.orchestrations.agents.agent_context import AgentContext
 from standard_agents.models.orchestrations.agents.exceptions import (
     AgentOrchestrationDependencyException,
@@ -67,7 +70,8 @@ class DataCoordinationService:
             await self.logging_broker.log_payload(
                 "Data", "Received prompt", context.prompt, detail=False)
 
-            system_prompt = await self.retrieval_service.retrieve_instructions(context.route)
+            instructions = await self.retrieval_service.retrieve_instructions(context.route)
+            system_prompt = instructions
 
             # The caller's vocabulary, appended per run (design 6.1). On the text protocol this
             # is the only way the model learns those words exist.
@@ -79,6 +83,12 @@ class DataCoordinationService:
 
             await self.logging_broker.log_payload(
                 "Data", "System prompt sent to Decision", system_prompt, detail=True)
+
+            await _signal_recalled(
+                skills=bool(instructions),
+                knowledge=bool(knowledge),
+                memory=bool(memories),
+                session=bool(context.history))
 
             return dataclasses.replace(
                 context,
@@ -102,6 +112,29 @@ class DataCoordinationService:
         decides what a run is offered (SPEC.md 4.15).
         """
         return await self.retrieval_service.retrieve_remote_tools()
+
+
+async def _signal_recalled(*, skills: bool, knowledge: bool, memory: bool, session: bool) -> None:
+    """Each kind of source that contributed to this turn, once, and never what it said.
+
+    In one fixed order, so every implementation says the same thing (SPEC.md 4.14.2).
+    """
+    run = AgentRun.current()
+
+    if run is None:
+        return
+
+    contributed = (
+        ("skills", skills),
+        ("knowledge", knowledge),
+        ("memory", memory),
+        ("session", session))
+
+    for source, did_contribute in contributed:
+        if did_contribute:
+            await run.signal(
+                f"recalled {source}",
+                AgentSignal(AgentSignalKind.RECALLED, (source,)))
 
 
 def _with_grounding_sources(
