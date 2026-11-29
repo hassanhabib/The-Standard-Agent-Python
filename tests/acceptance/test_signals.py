@@ -638,3 +638,81 @@ async def test_should_not_signal_a_cancellation_as_an_exceeded_budget():
     # then
     assert AgentSignalKind.BUDGET_EXCEEDED not in _kinds(events), (
         "a caller asking the run to stop is not a budget running out")
+
+
+async def test_should_signal_the_labels_redacted_and_never_a_value():
+    # given
+    secret_email = "jane@acme.com"
+    seen_by_brain = []
+
+    async def brain(system_prompt, user_prompt):
+        seen_by_brain.append(user_prompt)
+
+        return "FINAL: I will email them"
+
+    agent = _agent(brain).redact()
+
+    # when
+    events = await _drain(agent, f"please email {secret_email} the report")
+
+    # then
+    redactions = _signalled(events, AgentSignalKind.REDACTED)
+
+    assert all(secret_email not in prompt for prompt in seen_by_brain)
+
+    assert [stream_event.signal for stream_event in redactions] == [
+        AgentSignal(AgentSignalKind.REDACTED, ("EMAIL",))], (
+        "one model call tokenized one kind of value, and the signal names its label")
+
+    assert redactions[0].content == "redacted: EMAIL"
+
+    for stream_event in events:
+        if stream_event.type is AgentStreamEventType.STATUS:
+            assert secret_email not in stream_event.content, (
+                "a value the redaction withheld from the Brain must not reach the stream")
+
+        if stream_event.signal is not None:
+            assert secret_email not in " ".join(stream_event.signal.subjects)
+
+
+async def test_should_signal_a_custom_token_without_reading_it():
+    # given
+    async def brain(system_prompt, user_prompt):
+        return "FINAL: paged"
+
+    def redact(text, vault):
+        if "Jane Doe" not in text:
+            return text
+
+        vault["<<ONCALL:Jane Doe>>"] = "Jane Doe"
+
+        return text.replace("Jane Doe", "<<ONCALL:Jane Doe>>")
+
+    def rehydrate(text, vault):
+        return text
+
+    agent = _agent(brain).on_redaction(redact=redact, rehydrate=rehydrate)
+
+    # when
+    events = await _drain(agent, "page Jane Doe")
+
+    # then
+    redactions = [signal for signal in _signals(events) if signal.kind is AgentSignalKind.REDACTED]
+
+    assert redactions == [AgentSignal(AgentSignalKind.REDACTED, ("REDACTED",))], (
+        "a token not shaped {{LABEL_n}} is reported by kind alone, so a custom token that "
+        "happens to carry its value can never leak it")
+
+
+async def test_should_not_signal_a_redaction_that_tokenized_nothing():
+    # given
+    async def brain(system_prompt, user_prompt):
+        return "FINAL: hello"
+
+    agent = _agent(brain).redact()
+
+    # when
+    events = await _drain(agent, "hi there")
+
+    # then
+    assert AgentSignalKind.REDACTED not in _kinds(events)
