@@ -12,6 +12,8 @@ from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import aclosing, asynccontextmanager
 
 from standard_agents.brokers.loggings.logging_broker import LoggingBroker
+from standard_agents.models.clients.agents.agent_signal import AgentSignal
+from standard_agents.models.clients.agents.agent_signal_kind import AgentSignalKind
 from standard_agents.models.clients.agents.agent_stream_event import AgentStreamEvent
 from standard_agents.models.clients.agents.agent_stream_event_type import AgentStreamEventType
 from standard_agents.models.foundations.brains.exceptions import (
@@ -192,7 +194,10 @@ class DecisionCoordinationService:
         if refused is not None:
             set_result(refused)
 
-            yield AgentStreamEvent(AgentStreamEventType.STATUS, "gate refused the request")
+            yield AgentStreamEvent(
+                AgentStreamEventType.STATUS,
+                "gate refused the request",
+                signal=AgentSignal(AgentSignalKind.GATE_REFUSED))
 
             return
 
