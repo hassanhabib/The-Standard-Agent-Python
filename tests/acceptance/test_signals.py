@@ -16,10 +16,13 @@ vocabulary, at the moment it is made.
 
 import pytest
 
+from standard_agents.models.brokers.sessions.agent_session import AgentTurn
 from standard_agents.models.clients.agents.agent_signal import AgentSignal
 from standard_agents.models.clients.agents.agent_signal_kind import AgentSignalKind
 from standard_agents.models.clients.agents.agent_stream_event import AgentStreamEvent
 from standard_agents.models.clients.agents.agent_stream_event_type import AgentStreamEventType
+from standard_agents.models.clients.agents.prompt_request import PromptRequest
+from standard_agents.models.foundations.skills.skill import Skill
 from standard_agents.standard_agent import StandardAgent
 from standard_agents.tools.tool import Tool
 
@@ -241,3 +244,64 @@ async def test_should_signal_the_contract_rejecting_a_draft():
     assert len(rejections) == 1, "one draft failed its declared shape, once"
     assert rejections[0].content == "contract rejected the draft; revising"
     assert rejections[0].signal == AgentSignal(AgentSignalKind.CONTRACT_REJECTED)
+
+
+async def test_should_signal_each_kind_of_source_recalled_and_never_its_content():
+    # given
+    async def brain(system_prompt, user_prompt):
+        return "FINAL: tea, as before"
+
+    async def select_skills():
+        return [Skill(name="barista", description="Serves drinks.", content="Offer tea first.")]
+
+    async def recall_memories():
+        return ["the user prefers tea"]
+
+    async def retrieve_knowledge(query):
+        return ["Tea is brewed at 80 degrees."]
+
+    agent = (StandardAgent()
+        .on_skills(select_skills)
+        .on_memory(recall_memories, _remember_nothing)
+        .on_knowledge(retrieve_knowledge)
+        .on_brain(brain))
+
+    request = PromptRequest(
+        prompt="the usual, please",
+        history=(AgentTurn("what do you have?", "tea and coffee"),))
+
+    # when
+    events = [stream_event async for stream_event in agent.run_stream(request)]
+
+    # then
+    recalled = _signalled(events, AgentSignalKind.RECALLED)
+
+    assert [stream_event.signal for stream_event in recalled] == [
+        AgentSignal(AgentSignalKind.RECALLED, ("skills",)),
+        AgentSignal(AgentSignalKind.RECALLED, ("knowledge",)),
+        AgentSignal(AgentSignalKind.RECALLED, ("memory",)),
+        AgentSignal(AgentSignalKind.RECALLED, ("session",))], (
+        "once per kind of source that contributed to the turn, in one fixed order")
+
+    assert [stream_event.content for stream_event in recalled] == [
+        "recalled skills", "recalled knowledge", "recalled memory", "recalled session"]
+
+    carried = " ".join(
+        f"{stream_event.content} {' '.join(stream_event.signal.subjects)}"
+        for stream_event in recalled)
+
+    for content in ("Offer tea first", "prefers tea", "80 degrees", "tea and coffee"):
+        assert content not in carried, "a signal names the kind of source, never what it said"
+
+
+async def test_should_signal_no_recall_when_nothing_contributed():
+    # given
+    async def brain(system_prompt, user_prompt):
+        return "FINAL: hello"
+
+    # when
+    events = await _drain(_agent(brain), "hi")
+
+    # then
+    assert AgentSignalKind.RECALLED not in _kinds(events), (
+        "a source that contributed nothing was not recalled into the turn")
