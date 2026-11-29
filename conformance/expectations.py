@@ -471,6 +471,10 @@ def usage_failure(vector: Vector, run: VectorRun) -> str | None:
     return None
 
 
+def signal_failure(vector: Vector, run: VectorRun) -> str | None:
+    raise NotImplementedError()
+
+
 def _runs_of(run: VectorRun, tool_name: str) -> int:
     tool = run.tools.get(tool_name)
 

@@ -89,7 +89,8 @@ async def _certify_vector(vector: Vector, base_directory: Path) -> bool:
         guardian_input_failure=expectations.guardian_input_failure(vector, run),
         request_failure=expectations.request_failure(vector, run),
         narration_failure=expectations.narration_failure(vector, run),
-        usage_failure=expectations.usage_failure(vector, run))
+        usage_failure=expectations.usage_failure(vector, run),
+        signal_failure=expectations.signal_failure(vector, run))
 
     if verdict.conformant:
         report.print_passed(vector)

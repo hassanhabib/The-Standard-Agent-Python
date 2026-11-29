@@ -23,6 +23,7 @@ class VectorVerdict:
     request_failure: str | None
     narration_failure: str | None
     usage_failure: str | None
+    signal_failure: str | None = None
 
     @property
     def conformant(self) -> bool:
@@ -36,4 +37,5 @@ class VectorVerdict:
             and self.request_failure is None
             and self.agent_input_conformant
             and self.narration_failure is None
-            and self.usage_failure is None)
+            and self.usage_failure is None
+            and self.signal_failure is None)
