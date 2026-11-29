@@ -16,6 +16,9 @@ vocabulary, at the moment it is made.
 
 import pytest
 
+from standard_agents.models.brokers.generators.v1.conversation import (
+    GenerationResult,
+    ModelToolCall)
 from standard_agents.models.brokers.sessions.agent_session import AgentTurn
 from standard_agents.models.clients.agents.agent_signal import AgentSignal
 from standard_agents.models.clients.agents.agent_signal_kind import AgentSignalKind
@@ -365,3 +368,103 @@ async def test_should_signal_an_empty_offering_as_none():
 
     assert offerings[0].content == "tools offered: none"
 
+
+
+async def test_should_signal_an_act_starting_and_completing():
+    # given
+    calls = 0
+
+    async def brain(system_prompt, user_prompt):
+        nonlocal calls
+        calls += 1
+
+        return "ACTION: calculator: 2+2" if calls == 1 else "FINAL: 4"
+
+    agent = _agent(brain).tool(_ScriptedTool("calculator", "4"))
+
+    # when
+    events = await _drain(agent, "what is 2+2?")
+
+    # then
+    acts = [
+        stream_event for stream_event in events
+        if stream_event.signal is not None
+        and stream_event.signal.kind in (
+            AgentSignalKind.TOOL_STARTED, AgentSignalKind.TOOL_COMPLETED)]
+
+    assert [stream_event.signal for stream_event in acts] == [
+        AgentSignal(AgentSignalKind.TOOL_STARTED, ("calculator",)),
+        AgentSignal(AgentSignalKind.TOOL_COMPLETED, ("calculator",))], (
+        "the act began, then it returned; the text protocol mints no call id")
+
+    assert [stream_event.content for stream_event in acts] == [
+        "tool started: calculator", "tool completed: calculator"]
+
+    started_at = events.index(acts[0])
+    completed_at = events.index(acts[1])
+
+    tool_events = [
+        index for index, stream_event in enumerate(events)
+        if stream_event.type is AgentStreamEventType.TOOL]
+
+    assert started_at < completed_at < tool_events[0], (
+        "said as the act happens, before the result is delivered")
+
+
+async def test_should_signal_an_act_with_the_call_id_the_model_minted():
+    # given
+    calls = 0
+
+    async def native_brain(messages, tools) -> GenerationResult:
+        nonlocal calls
+        calls += 1
+
+        if calls == 1:
+            return GenerationResult(tool_calls=(
+                ModelToolCall("call_7", "calculator", '{"expression":"2+2"}'),))
+
+        return GenerationResult(content="4")
+
+    agent = (StandardAgent()
+        .on_skills(_select_no_skills)
+        .on_memory(_recall_nothing, _remember_nothing)
+        .on_knowledge(_retrieve_nothing)
+        .tool(_ScriptedTool("calculator", "4"))
+        .on_native_brain(native_brain))
+
+    # when
+    events = await _drain(agent, "what is 2+2?")
+
+    # then
+    acts = [
+        signal for signal in _signals(events)
+        if signal.kind in (AgentSignalKind.TOOL_STARTED, AgentSignalKind.TOOL_COMPLETED)]
+
+    assert acts == [
+        AgentSignal(AgentSignalKind.TOOL_STARTED, ("calculator",), call_id="call_7"),
+        AgentSignal(AgentSignalKind.TOOL_COMPLETED, ("calculator",), call_id="call_7")]
+
+
+async def test_should_not_signal_an_act_the_ledger_replayed():
+    # given
+    calls = 0
+
+    async def brain(system_prompt, user_prompt):
+        nonlocal calls
+        calls += 1
+
+        return "ACTION: calculator: 2+2" if calls <= 2 else "FINAL: 4"
+
+    tool = _ScriptedTool("calculator", "4")
+    agent = _agent(brain).tool(tool)
+
+    # when
+    events = await _drain(agent, "what is 2+2?")
+
+    # then
+    assert tool.runs == 1, "the second identical ask was answered by the run-once ledger"
+
+    assert _kinds(events).count(AgentSignalKind.TOOL_STARTED) == 1, (
+        "a replay that does not perform the act again did not start one")
+
+    assert _kinds(events).count(AgentSignalKind.TOOL_COMPLETED) == 1
