@@ -61,6 +61,13 @@ _RETURN_RESPONSE_DIRECTION = "ReturnResponse"
 _REFUSE_DIRECTION = "Refuse"
 _AWAIT_INPUT_DIRECTION = "AwaitInput"
 
+# Why a tool was denied, in the closed set a ToolDenied signal carries (SPEC.md 4.14.2): the
+# perimeter (run-once, or the authority) refused it, a policy refused it, or the turn did not
+# offer it. A name no catalog owns is not denied here: it is sent across the boundary.
+_PERIMETER_DENIAL = "perimeter"
+_POLICY_DENIAL = "policy"
+_SELECTION_DENIAL = "selection"
+
 _Value = TypeVar("_Value")
 
 
@@ -244,6 +251,8 @@ class DirectionCoordinationService:
                 "Direction",
                 f"Selection → DENIED '{context.direction_type}': not offered to this run")
 
+            await _signal_denied(context, context.direction_type, _SELECTION_DENIAL)
+
             return _denied(context, withheld)
 
         effect = AgentEffect.create(
@@ -269,6 +278,8 @@ class DirectionCoordinationService:
             await self.logging_broker.log_process(
                 "Direction", f"Policy → DENIED '{effect.tool_name}': {decision.reason}")
 
+            await _signal_denied(context, effect.tool_name, _POLICY_DENIAL)
+
             return _denied(context, decision.reason)
 
         # 1b: the mode's answer for an act nothing named, under DENY. Decided here with
@@ -284,6 +295,8 @@ class DirectionCoordinationService:
                 "Direction",
                 f"Permissions → DENIED '{effect.tool_name}': nothing explicitly permits it")
 
+            await _signal_denied(context, effect.tool_name, _POLICY_DENIAL)
+
             return _denied(context, denial)
 
         # 2: record the intent, and learn what the ledger knows about this act
@@ -295,12 +308,16 @@ class DirectionCoordinationService:
             return await self._replayed_observed(context, effect, outcome)
 
         if claim.verdict is EffectClaimVerdict.IN_PROGRESS:
+            await _signal_denied(context, effect.tool_name, _PERIMETER_DENIAL)
+
             return _denied(
                 context,
                 f"'{effect.tool_name}' is already in progress in another run; it was not "
                 "performed again. Wait for that run, or answer with what you know.")
 
         if claim.verdict is EffectClaimVerdict.UNRECONCILED:
+            await _signal_denied(context, effect.tool_name, _PERIMETER_DENIAL)
+
             return _unreconciled(context, effect, claim.record)
 
         # 3: approve, if required by name, or by the mode: ASK is the disposition toward
@@ -412,6 +429,8 @@ class DirectionCoordinationService:
 
             await self.logging_broker.log_process(
                 "Direction", f"Approval → DENIED '{effect.tool_name}'; the claim was released")
+
+            await _signal_denied(context, effect.tool_name, _PERIMETER_DENIAL)
 
             return _denied(context, denial)
 
@@ -619,6 +638,21 @@ async def _signal(content: str, signal: AgentSignal) -> None:
 
     if run is not None:
         await run.signal(content, signal)
+
+
+async def _signal_denied(context: AgentContext, tool_name: str, reason: str) -> None:
+    """A tool the Brain asked for that was not allowed to run, and the word for why.
+
+    The word comes from a closed set, never the denial's own text: a consumer switches on it,
+    and a policy's reason is the host's prose (SPEC.md 4.14.2).
+    """
+    await _signal(
+        f"tool denied: {tool_name} ({reason})",
+        AgentSignal(
+            AgentSignalKind.TOOL_DENIED,
+            (tool_name,),
+            call_id=_call_id(context),
+            reason=reason))
 
 
 def _call_id(context: AgentContext) -> str | None:
