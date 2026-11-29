@@ -121,6 +121,9 @@ def print_failed(vector: Vector, run: VectorRun, verdict: VectorVerdict) -> None
     if verdict.usage_failure is not None:
         print(f"        usage: {verdict.usage_failure}")
 
+    if verdict.signal_failure is not None:
+        print(f"        signals: {verdict.signal_failure}")
+
 
 def print_totals(passed: int, failed: int) -> None:
     print()

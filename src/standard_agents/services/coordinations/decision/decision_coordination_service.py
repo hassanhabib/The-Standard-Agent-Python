@@ -12,6 +12,8 @@ from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import aclosing, asynccontextmanager
 
 from standard_agents.brokers.loggings.logging_broker import LoggingBroker
+from standard_agents.models.clients.agents.agent_signal import AgentSignal
+from standard_agents.models.clients.agents.agent_signal_kind import AgentSignalKind
 from standard_agents.models.clients.agents.agent_stream_event import AgentStreamEvent
 from standard_agents.models.clients.agents.agent_stream_event_type import AgentStreamEventType
 from standard_agents.models.foundations.brains.exceptions import (
@@ -33,6 +35,7 @@ from standard_agents.models.foundations.judges.exceptions import (
     JudgeServiceException,
     JudgeValidationException)
 from standard_agents.models.foundations.judges.judgement import Judgement
+from standard_agents.models.loggings.agent_run import AgentRun
 from standard_agents.models.orchestrations.agents.agent_context import AgentContext
 from standard_agents.models.orchestrations.agents.agent_status import AgentStatus
 from standard_agents.models.orchestrations.agents.exceptions import (
@@ -139,11 +142,9 @@ class DecisionCoordinationService:
             if _is_blank(decided.payload):
                 return decided
 
-            rejected = await self._rejected_by_guardians(context, decided)
+            revising, _ = await self._rejected_by_guardians(context, decided)
 
-            if rejected is not None:
-                revising, _ = rejected
-
+            if revising is not None:
                 return revising
 
             # Every guardian has passed, so this draft is an answer. It cannot be carrying a
@@ -186,15 +187,27 @@ class DecisionCoordinationService:
             set_result: Callable[[AgentContext], None]) -> AsyncIterator[AgentStreamEvent]:
 
         context = _fresh_of_last_turn(context)
+        is_screening = not _was_screened(context.prompt)
         verdict = await self.guardian_service.screen(context.prompt)
         refused = await self._refused_by_gate(context, verdict)
 
         if refused is not None:
             set_result(refused)
 
-            yield AgentStreamEvent(AgentStreamEventType.STATUS, "gate refused the request")
+            yield AgentStreamEvent(
+                AgentStreamEventType.STATUS,
+                "gate refused the request",
+                signal=AgentSignal(AgentSignalKind.GATE_REFUSED))
 
             return
+
+        # Said only when the gate was asked: a verdict the run remembered from an earlier turn
+        # is the same decision, and a request screened once is accepted once (SPEC.md 4.14.2).
+        if is_screening:
+            yield AgentStreamEvent(
+                AgentStreamEventType.STATUS,
+                "gate accepted the request",
+                signal=AgentSignal(AgentSignalKind.GATE_ACCEPTED))
 
         context = await self._routed_by_gate(context, verdict)
         resolved_context, is_terminal = await self._resolve_skill_conflict(context)
@@ -238,13 +251,13 @@ class DecisionCoordinationService:
 
         # The identical verdict sequence the batched door runs: one copy, so neither door can
         # hold a guardian the other lacks.
-        rejected = await self._rejected_by_guardians(context, decided)
+        revising, rulings = await self._rejected_by_guardians(context, decided)
 
-        if rejected is not None:
-            revising, status_note = rejected
+        for ruling in rulings:
+            yield ruling
+
+        if revising is not None:
             set_result(revising)
-
-            yield AgentStreamEvent(AgentStreamEventType.STATUS, status_note)
 
             return
 
@@ -265,8 +278,7 @@ class DecisionCoordinationService:
                 observations=(*context.observations, _shape_feedback(shape, decided.payload)),
                 status=AgentStatus.REVISING))
 
-            yield AgentStreamEvent(
-                AgentStreamEventType.STATUS, "contract rejected the draft; revising")
+            yield _contract_rejected()
 
             return
 
@@ -278,7 +290,7 @@ class DecisionCoordinationService:
     async def _rejected_by_guardians(
             self,
             context: AgentContext,
-            decided: AgentContext) -> tuple[AgentContext, str] | None:
+            decided: AgentContext) -> tuple[AgentContext | None, tuple[AgentStreamEvent, ...]]:
         """One verdict sequence for every final draft, whichever door it arrived through.
 
         The Judge on the merits, then the Contract on the shape, in that order, deliberately: a
@@ -287,8 +299,9 @@ class DecisionCoordinationService:
         (SPEC.md 7.6). This is the only copy, and the logging lives here too, so the two doors
         cannot drift in what the trace shows.
 
-        Returns the revising context carrying the rejection feedback and a status note for the
-        stream to narrate, or None when the draft stands.
+        Returns the revising context carrying the rejection feedback, or None when the draft
+        stands, and each guardian's ruling as the status event the stream says it with, in the
+        order they ruled (SPEC.md 4.14.2).
         """
         judgement = await self.guardian_service.evaluate(
             task=context.prompt,
@@ -317,7 +330,16 @@ class DecisionCoordinationService:
                 completion_tokens=decided.completion_tokens,
                 usage_is_estimated=decided.usage_is_estimated)
 
-            return revising, "judge rejected the draft; revising"
+            return revising, (
+                AgentStreamEvent(
+                    AgentStreamEventType.STATUS,
+                    "judge rejected the draft; revising",
+                    signal=AgentSignal(AgentSignalKind.JUDGE_REJECTED)),)
+
+        judge_accepted = AgentStreamEvent(
+            AgentStreamEventType.STATUS,
+            "judge accepted the draft",
+            signal=AgentSignal(AgentSignalKind.JUDGE_ACCEPTED))
 
         shape = await self.guardian_service.check_shape(
             decided.payload,
@@ -336,9 +358,9 @@ class DecisionCoordinationService:
                 completion_tokens=decided.completion_tokens,
                 usage_is_estimated=decided.usage_is_estimated)
 
-            return revising, "contract rejected the draft; revising"
+            return revising, (judge_accepted, _contract_rejected())
 
-        return None
+        return None, (judge_accepted,)
 
     def _contract_schema_for(self, context: AgentContext) -> str:
         """The schema that survived precedence, riding the context from the boundary.
@@ -450,6 +472,20 @@ class DecisionCoordinationService:
             raw_reply=verdict)
 
         return question_context, True
+
+
+def _contract_rejected() -> AgentStreamEvent:
+    return AgentStreamEvent(
+        AgentStreamEventType.STATUS,
+        "contract rejected the draft; revising",
+        signal=AgentSignal(AgentSignalKind.CONTRACT_REJECTED))
+
+
+def _was_screened(prompt: str) -> bool:
+    """Whether this run already holds the gate's verdict on this prompt (SPEC.md 4.10)."""
+    run = AgentRun.current()
+
+    return run is not None and run.get_verdict(prompt) is not None
 
 
 def _shape_feedback(verdict: ContractVerdict, draft: str) -> str:

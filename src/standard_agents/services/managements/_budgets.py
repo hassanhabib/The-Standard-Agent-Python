@@ -13,6 +13,8 @@ run's result is not an answer.
 from standard_agents.models.clients.agents.agent_failure import AgentFailure
 from standard_agents.models.clients.agents.agent_failure_category import AgentFailureCategory
 from standard_agents.models.clients.agents.agent_failure_codes import AgentFailureCodes
+from standard_agents.models.clients.agents.agent_signal import AgentSignal
+from standard_agents.models.clients.agents.agent_signal_kind import AgentSignalKind
 
 CANCELLED_MESSAGE = "The request was cancelled before it completed."
 
@@ -26,6 +28,24 @@ TIME_BUDGET_MESSAGE = (
     "The time budget for this request was exhausted before it completed.")
 
 _BUDGET_MESSAGES = (TOKEN_BUDGET_MESSAGE, COST_BUDGET_MESSAGE, TIME_BUDGET_MESSAGE)
+
+
+# Which budget ran out, as a BudgetExceeded signal names it (SPEC.md 4.14.2).
+_EXCEEDED_BUDGETS = {
+    TOKEN_BUDGET_MESSAGE: "tokens",
+    COST_BUDGET_MESSAGE: "cost",
+    TIME_BUDGET_MESSAGE: "time"}
+
+
+def budget_exceeded(stopped_because: str) -> AgentSignal | None:
+    """The signal a stop carries when a budget ran out, naming which, and None otherwise.
+
+    A cancellation, a run going in circles and an exhausted turn cap are stops too, and none of
+    them is a budget.
+    """
+    budget = _EXCEEDED_BUDGETS.get(stopped_because)
+
+    return AgentSignal(AgentSignalKind.BUDGET_EXCEEDED, (budget,)) if budget else None
 
 
 def circles_message(identical_call_limit: int) -> str:

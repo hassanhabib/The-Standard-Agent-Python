@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Mapping
 
 from standard_agents.brokers.generators.generator_broker import GeneratorBroker
+from standard_agents.brokers.redactions._redaction_signals import signal_redacted
 from standard_agents.brokers.redactions.redaction_broker import RedactionBroker
 from standard_agents.models.brokers.generators.resolved_inference import ResolvedInference
 
@@ -54,10 +55,14 @@ class RedactingGeneratorBroker(GeneratorBroker):
         nobody asked for.
         """
         vault: dict[str, str] = {}
+        redacted_system_prompt = self._redaction_broker.redact(system_prompt, vault)
+        redacted_user_prompt = self._redaction_broker.redact(user_prompt, vault)
+
+        await signal_redacted(vault)
 
         reply = await self._generator_broker.generate(
-            self._redaction_broker.redact(system_prompt, vault),
-            self._redaction_broker.redact(user_prompt, vault),
+            redacted_system_prompt,
+            redacted_user_prompt,
             inference=inference)
 
         return self._redaction_broker.rehydrate(reply, vault)
@@ -73,6 +78,8 @@ class RedactingGeneratorBroker(GeneratorBroker):
 
         redacted_system_prompt = self._redaction_broker.redact(system_prompt, vault)
         redacted_user_prompt = self._redaction_broker.redact(user_prompt, vault)
+
+        await signal_redacted(vault)
 
         tokens = self._generator_broker.generate_stream(
             redacted_system_prompt,

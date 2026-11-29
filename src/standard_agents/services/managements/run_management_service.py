@@ -29,6 +29,8 @@ from standard_agents.models.clients.agents.agent_failure_category import AgentFa
 from standard_agents.models.clients.agents.agent_failure_codes import AgentFailureCodes
 from standard_agents.models.clients.agents.agent_outcome import AgentOutcome
 from standard_agents.models.clients.agents.agent_run_stream import AgentRunStream
+from standard_agents.models.clients.agents.agent_signal import AgentSignal
+from standard_agents.models.clients.agents.agent_signal_kind import AgentSignalKind
 from standard_agents.models.clients.agents.agent_stream_event import AgentStreamEvent
 from standard_agents.models.clients.agents.agent_stream_event_type import AgentStreamEventType
 from standard_agents.models.clients.agents.prompt_request import PromptRequest
@@ -66,6 +68,7 @@ from standard_agents.services.managements._budgets import (
     COST_BUDGET_MESSAGE,
     TIME_BUDGET_MESSAGE,
     TOKEN_BUDGET_MESSAGE,
+    budget_exceeded,
     circles_message,
     stopped_failure)
 from standard_agents.services.managements._citations import is_citing_knowledge, with_citations
@@ -395,6 +398,10 @@ class RunManagementService:
             with self.telemetry_broker.start_run(session_id) or nullcontext():
                 run = AgentRun.current()
 
+                # Every decision below is said on this run's events, wherever it is made
+                # (SPEC.md 4.14.2).
+                run.signal_writer = run_events.write
+
                 # The prompt rides the run, so a handoff template's {prompt} can ground a
                 # sub-agent in the real goal (SPEC.md 6.1).
                 run.prompt = prompt
@@ -406,7 +413,7 @@ class RunManagementService:
                 # run never disagree about whether its answer is cited (SPEC.md 4.2).
                 citing_knowledge = is_citing_knowledge(self.configured_cite_knowledge, request)
 
-                await self._offer_tools(prompt, run)
+                offering = await self._offer_tools(prompt, run)
 
                 # The caller-owned transcript seeds the run; a session, when one exists,
                 # overwrites the history below: the deployment's record of the conversation
@@ -424,7 +431,13 @@ class RunManagementService:
                 context = await self._load_session(context, session)
 
                 set_outcome(await self._turn_after_turn(
-                    context, run, streaming, run_events, citing_knowledge, cancellation))
+                    context,
+                    run,
+                    streaming,
+                    run_events,
+                    citing_knowledge,
+                    cancellation,
+                    offering))
 
     async def _turn_after_turn(
             self,
@@ -433,7 +446,8 @@ class RunManagementService:
             streaming: bool,
             run_events: RunEvents,
             citing_knowledge: bool,
-            cancellation: asyncio.Event | None) -> AgentOutcome:
+            cancellation: asyncio.Event | None,
+            offering: tuple[str, ...] | None) -> AgentOutcome:
 
         # Budgets and cancellation are both checked at the turn boundary (SPEC.md 4.10): a turn
         # is the smallest unit the loop can stop between without abandoning work mid-flight, in
@@ -459,6 +473,10 @@ class RunManagementService:
 
                 await self.logging_broker.log_step(AgentStep.DATA)
                 context = await self._recall_or_unwind(context)
+
+                # What this turn advertises to the Brain, said before the Brain is asked
+                # (SPEC.md 4.14.2, 4.15).
+                await _signal_offering(run, offering)
 
                 await self.logging_broker.log_step(AgentStep.DECISION)
                 context = await self._think(context, streaming, run_events)
@@ -563,7 +581,9 @@ class RunManagementService:
         # caller receives, so filtering a stream to Response equals what process_prompt returns.
         if context.status is AgentStatus.AWAITING_APPROVAL:
             await run_events.write(AgentStreamEvent(
-                AgentStreamEventType.STATUS, "an act is waiting for approval; the run is held"))
+                AgentStreamEventType.STATUS,
+                "an act is waiting for approval; the run is held",
+                signal=_approval_required(context)))
 
         if context.status in _ANSWERING_STATUSES and context.result:
             await run_events.write(
@@ -582,7 +602,11 @@ class RunManagementService:
         said something it never said (SPEC.md 4.10, 4.11).
         """
         await self.logging_broker.log_outcome(f"stopped: {stopped_because}")
-        await run_events.write(AgentStreamEvent(AgentStreamEventType.STATUS, stopped_because))
+
+        await run_events.write(AgentStreamEvent(
+            AgentStreamEventType.STATUS,
+            stopped_because,
+            signal=budget_exceeded(stopped_because)))
         context = dataclasses.replace(context, status=AgentStatus.FAILED)
 
         # A run that stopped without delivering an answer may have left effects behind
@@ -680,8 +704,12 @@ class RunManagementService:
         # call cannot yield it to the caller (docs/per-request-inference.md 6.2).
         return AgentOutcome(context.result, context.status, context.pending_effect)
 
-    async def _offer_tools(self, prompt: str, run: AgentRun) -> None:
+    async def _offer_tools(self, prompt: str, run: AgentRun) -> tuple[str, ...] | None:
         """What this run is OFFERED (SPEC.md 4.15), resolved once and carried on the run.
+
+        Returned as well, so each turn can say what it advertises (SPEC.md 4.14.2): the described
+        names selection kept, in catalog order, or None when the agent describes no tool and no
+        selector ran, which leaves nothing to report.
 
         The offering is rendered two tiers below (the text catalog and the native tool list),
         and neither renderer should gain a parameter for it. What the agent's servers offer is
@@ -694,7 +722,7 @@ class RunManagementService:
         run.remote_tools = remote_tools
 
         if self.tool_selector is None:
-            return
+            return described_tool_names if described_tool_names else None
 
         chosen = {fold(name) for name in await self.tool_selector.select(
             prompt, described_tool_names)}
@@ -708,6 +736,8 @@ class RunManagementService:
             "Run",
             f"Selection → offered [{', '.join(offered)}]; withheld "
             f"[{', '.join(_except(described_tool_names, offered))}]")
+
+        return offered
 
     def _described_tool_names(self, remote_tools: Sequence[McpTool]) -> tuple[str, ...]:
         """The agent's own described names, then its servers'.
@@ -1131,6 +1161,27 @@ class RunManagementService:
         await self._record_session_with_retry(
             context.session_id,
             lambda existing: completed(context, existing, _current_run_id()))
+
+
+def _approval_required(context: AgentContext) -> AgentSignal:
+    """The act held for a person, named, with the call id the model minted for it."""
+    tool_name = (
+        context.pending_effect.tool_name if context.pending_effect is not None
+        else context.direction_type)
+
+    return AgentSignal(
+        AgentSignalKind.APPROVAL_REQUIRED,
+        (tool_name,),
+        call_id=context.tool_call_id or None)
+
+
+async def _signal_offering(run: AgentRun, offering: tuple[str, ...] | None) -> None:
+    if offering is None:
+        return
+
+    await run.signal(
+        f"tools offered: {', '.join(offering) if offering else 'none'}",
+        AgentSignal(AgentSignalKind.TOOLS_OFFERED, offering))
 
 
 def _first_opinion(configured: _Value | None, requested: _Value | None, default: _Value) -> _Value:

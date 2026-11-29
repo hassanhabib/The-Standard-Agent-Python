@@ -176,6 +176,21 @@ async for event in stream:
 print(stream.outcome.status)
 ```
 
+A consumer that is not a person, such as a dashboard, a test harness or a studio that draws the
+run, reads the loop's decisions as data rather than parsing prose. A status event that marks a
+decision carries a `signal` (SPEC.md 4.14.2): its `kind` from a closed vocabulary (`RECALLED`,
+`GATE_ACCEPTED`, `GATE_REFUSED`, `REDACTED`, `JUDGE_ACCEPTED`, `JUDGE_REJECTED`,
+`CONTRACT_REJECTED`, `TOOLS_OFFERED`, `TOOL_DENIED`, `APPROVAL_REQUIRED`, `TOOL_STARTED`,
+`TOOL_COMPLETED`, `BUDGET_EXCEEDED`), the `subjects` it concerns, the model's `call_id` on the
+tool kinds, and the `reason` a tool was denied. A signal never carries a redacted value and is
+never part of the answer:
+
+```python
+async for event in agent.process_prompt_stream("What is 47 * 89?"):
+    if event.signal is not None:
+        print(event.signal.kind.value, event.signal.subjects)
+```
+
 A run stops at its next turn boundary when its `cancellation` event is set, so no effect is left
 half-recorded, and it ends with the `cancelled` failure code, as a C# run does when its token is
 cancelled:

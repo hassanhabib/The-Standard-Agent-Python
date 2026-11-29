@@ -8,6 +8,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar
 
+from conformance.models.signal_expectation import SignalExpectation
+
 
 @dataclass(frozen=True)
 class Expectation:
@@ -162,3 +164,17 @@ class Expectation:
     #       presented as a measurement fails.
     usage_events: int | None = None
     usage_estimated: bool | None = None
+
+    # Signals, what the loop decided as it decided it (SPEC.md 4.14.2, v1.19), observable only
+    # on a streamed run.
+    #
+    #   signals: an ordered subsequence of the signals the run carried. Each entry must be found
+    #       after the one before it; signals the vector does not list may fall between.
+    #   signals_exclude: kinds the run must not have signalled at all.
+    #   signal_counts: exactly how many signals of each named kind the run carried.
+    #   signals_never_carry: text no signal may carry, in its fields or in the prose of the
+    #       status event it rides on: a value redaction withheld from the Brain, for one.
+    signals: list[SignalExpectation] | None = None
+    signals_exclude: list[str] | None = None
+    signal_counts: dict[str, int] | None = None
+    signals_never_carry: str | None = None
