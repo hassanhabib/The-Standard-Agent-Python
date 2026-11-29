@@ -15,9 +15,11 @@ import hashlib
 
 from standard_agents.models.brokers.audits.audit_record import AuditRecord
 from standard_agents.models.brokers.generators.v1.conversation import MessageRole
+from standard_agents.models.clients.agents.agent_stream_event import AgentStreamEvent
 from standard_agents.models.clients.agents.agent_stream_event_type import AgentStreamEventType
 
 from conformance.models.expectation import Expectation
+from conformance.models.signal_expectation import SignalExpectation
 from conformance.models.vector import Vector
 from conformance.models.vector_run import VectorRun
 from conformance.report import show, enum_name
@@ -472,7 +474,141 @@ def usage_failure(vector: Vector, run: VectorRun) -> str | None:
 
 
 def signal_failure(vector: Vector, run: VectorRun) -> str | None:
-    raise NotImplementedError()
+    """Signals, certified from the streamed events themselves (SPEC.md 4.14.2).
+
+    On every streamed run, whatever the vector asks: a signal rides a Status event, and no line
+    that carries one is part of the answer. Then what the vector asks for: the signals it lists,
+    in order, the kinds it excludes, the counts it names, and the text no signal may carry.
+    """
+    expect = vector.expect
+
+    signalled = [
+        stream_event for stream_event in run.streamed_events if stream_event.signal is not None]
+
+    for stream_event in signalled:
+        if stream_event.type is not AgentStreamEventType.STATUS:
+            return (
+                f"a {_kind_name(stream_event)} signal rode a "
+                + f"{enum_name(stream_event.type)} event; a signal rides a Status event")
+
+        if stream_event.content and stream_event.content in run.result:
+            return (
+                f"the line {show(stream_event.content)} carrying a {_kind_name(stream_event)} "
+                + "signal appeared in the result; a signal is never part of the answer")
+
+    asks_for_signals = (
+        expect.signals is not None
+        or expect.signals_exclude is not None
+        or expect.signal_counts is not None
+        or expect.signals_never_carry is not None)
+
+    if not asks_for_signals:
+        return None
+
+    if not vector.streamed and not vector.streamed_outcome:
+        return (
+            "signal expectations require \"streamed\" or \"streamedOutcome\": true; "
+            + "the batched door produces and discards its events")
+
+    carried = [_kind_name(stream_event) for stream_event in signalled]
+
+    return (
+        _listed_signals_failure(expect.signals, signalled, carried)
+        or _excluded_signals_failure(expect.signals_exclude, carried)
+        or _signal_counts_failure(expect.signal_counts, carried)
+        or _carried_text_failure(expect.signals_never_carry, signalled))
+
+
+def _listed_signals_failure(
+        expected_signals: list[SignalExpectation] | None,
+        signalled: list[AgentStreamEvent],
+        carried: list[str]) -> str | None:
+    """Each listed signal found after the one before it; unlisted signals may fall between."""
+    if expected_signals is None:
+        return None
+
+    position = 0
+
+    for expected_signal in expected_signals:
+        while position < len(signalled) and not _matches(expected_signal, signalled[position]):
+            position += 1
+
+        if position == len(signalled):
+            return (
+                f"no {_describe(expected_signal)} signal followed the ones before it; "
+                + f"the run signalled [{', '.join(carried)}]")
+
+        position += 1
+
+    return None
+
+
+def _excluded_signals_failure(excluded_kinds: list[str] | None, carried: list[str]) -> str | None:
+    for excluded_kind in excluded_kinds or ():
+        if excluded_kind in carried:
+            return f"the run signalled {excluded_kind}, which the vector excludes"
+
+    return None
+
+
+def _signal_counts_failure(signal_counts: dict[str, int] | None, carried: list[str]) -> str | None:
+    for kind, expected_count in (signal_counts or {}).items():
+        actual_count = carried.count(kind)
+
+        if actual_count != expected_count:
+            return f"the run signalled {kind} {actual_count} time(s), expected {expected_count}"
+
+    return None
+
+
+def _carried_text_failure(
+        never_carried: str | None,
+        signalled: list[AgentStreamEvent]) -> str | None:
+
+    if not never_carried:
+        return None
+
+    for stream_event in signalled:
+        signal = stream_event.signal
+        fields = (stream_event.content, *signal.subjects, signal.reason or "", signal.call_id or "")
+
+        if any(never_carried in field for field in fields):
+            return (
+                f"a {_kind_name(stream_event)} signal carried {show(never_carried)}: "
+                + show(stream_event.content))
+
+    return None
+
+
+def _matches(expected_signal: SignalExpectation, stream_event: AgentStreamEvent) -> bool:
+    signal = stream_event.signal
+
+    return (
+        signal.kind.value == expected_signal.kind
+        and (expected_signal.subjects is None
+             or list(signal.subjects) == expected_signal.subjects)
+        and (expected_signal.reason is None or signal.reason == expected_signal.reason)
+        and (expected_signal.has_call_id is None
+             or (signal.call_id is not None) == expected_signal.has_call_id))
+
+
+def _describe(expected_signal: SignalExpectation) -> str:
+    details = []
+
+    if expected_signal.subjects is not None:
+        details.append(f"subjects [{', '.join(expected_signal.subjects)}]")
+
+    if expected_signal.reason is not None:
+        details.append(f"reason {expected_signal.reason}")
+
+    if expected_signal.has_call_id is not None:
+        details.append("with a call id" if expected_signal.has_call_id else "without a call id")
+
+    return f"{expected_signal.kind} ({', '.join(details)})" if details else expected_signal.kind
+
+
+def _kind_name(stream_event: AgentStreamEvent) -> str:
+    return stream_event.signal.kind.value
 
 
 def _runs_of(run: VectorRun, tool_name: str) -> int:
