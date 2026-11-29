@@ -716,3 +716,57 @@ async def test_should_not_signal_a_redaction_that_tokenized_nothing():
 
     # then
     assert AgentSignalKind.REDACTED not in _kinds(events)
+
+
+async def test_should_keep_signals_out_of_the_answer_the_observations_and_the_session():
+    # given
+    sessions = {}
+    seen_by_brain = []
+    calls = 0
+
+    async def brain(system_prompt, user_prompt):
+        nonlocal calls
+        calls += 1
+        seen_by_brain.append(f"{system_prompt}\n{user_prompt}")
+
+        return "ACTION: calculator: 2+2" if calls == 1 else "FINAL: 4"
+
+    async def select_session(session_id):
+        return sessions.get(session_id)
+
+    async def upsert_session(session):
+        sessions[session.id] = session
+
+    def new_agent():
+        return (_agent(brain)
+            .tool(_ScriptedTool("calculator", "4"))
+            .on_sessions(select_session, upsert_session))
+
+    # when
+    events = [
+        stream_event async for stream_event in new_agent().process_prompt_stream(
+            "what is 2+2?", session_id="s-1")]
+
+    batched_answer = await new_agent().process_prompt("and again?", session_id="s-2")
+
+    # then
+    signal_lines = {stream_event.content for stream_event in events if stream_event.signal}
+
+    assert signal_lines, "the run said what it decided"
+
+    streamed_answer = "".join(
+        stream_event.content for stream_event in events
+        if stream_event.type is AgentStreamEventType.RESPONSE)
+
+    assert streamed_answer == "4"
+    assert batched_answer == "4", "the batched door answers exactly as the streamed one does"
+
+    for line in signal_lines:
+        assert all(line not in prompt for prompt in seen_by_brain), (
+            "a signal never enters the observations the Brain reads")
+
+        recorded = " ".join(
+            f"{turn.prompt} {turn.answer}"
+            for session in sessions.values() for turn in session.history)
+
+        assert line not in recorded, "a signal never enters the session history"
