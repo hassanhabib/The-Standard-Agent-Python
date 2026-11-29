@@ -153,7 +153,11 @@ async def test_should_signal_the_gate_accepting_the_request_once_per_run():
         "a moment that had no prose before is voiced in a short machine-voiced line")
 
     assert acceptances[0].signal == AgentSignal(AgentSignalKind.GATE_ACCEPTED)
-    assert _kinds(events)[0] is AgentSignalKind.GATE_ACCEPTED, "the gate decides first"
+    decisions = [
+        kind for kind in _kinds(events)
+        if kind not in (AgentSignalKind.RECALLED, AgentSignalKind.TOOLS_OFFERED)]
+
+    assert decisions[0] is AgentSignalKind.GATE_ACCEPTED, "the gate rules before anything else"
 
     answer = "".join(
         stream_event.content for stream_event in events
@@ -305,3 +309,59 @@ async def test_should_signal_no_recall_when_nothing_contributed():
     # then
     assert AgentSignalKind.RECALLED not in _kinds(events), (
         "a source that contributed nothing was not recalled into the turn")
+
+
+async def test_should_signal_the_tools_each_turn_offers():
+    # given
+    calls = 0
+
+    async def brain(system_prompt, user_prompt):
+        nonlocal calls
+        calls += 1
+
+        return "ACTION: calculator: 2+2" if calls == 1 else "FINAL: 4"
+
+    async def select(task, described_tool_names):
+        return ["calculator"]
+
+    agent = (_agent(brain)
+        .tool(_ScriptedTool("calculator", "4"))
+        .tool(_ScriptedTool("weather", "sunny"))
+        .on_select_tools(select))
+
+    # when
+    events = await _drain(agent, "what is 2+2?")
+
+    # then
+    offerings = _signalled(events, AgentSignalKind.TOOLS_OFFERED)
+
+    assert [stream_event.signal for stream_event in offerings] == [
+        AgentSignal(AgentSignalKind.TOOLS_OFFERED, ("calculator",))] * 2, (
+        "once per turn, naming exactly what the turn advertised: what selection withheld is "
+        "not offered")
+
+    assert [stream_event.content for stream_event in offerings] == [
+        "tools offered: calculator"] * 2
+
+
+async def test_should_signal_an_empty_offering_as_none():
+    # given
+    async def brain(system_prompt, user_prompt):
+        return "FINAL: I have no tools for that"
+
+    async def select(task, described_tool_names):
+        return []
+
+    agent = _agent(brain).tool(_ScriptedTool("calculator", "4")).on_select_tools(select)
+
+    # when
+    events = await _drain(agent, "what is 2+2?")
+
+    # then
+    offerings = _signalled(events, AgentSignalKind.TOOLS_OFFERED)
+
+    assert [stream_event.signal for stream_event in offerings] == [
+        AgentSignal(AgentSignalKind.TOOLS_OFFERED)], "selection ran, and it offered nothing"
+
+    assert offerings[0].content == "tools offered: none"
+
