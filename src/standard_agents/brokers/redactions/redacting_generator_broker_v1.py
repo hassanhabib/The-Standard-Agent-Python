@@ -9,6 +9,7 @@ import dataclasses
 from collections.abc import Mapping, MutableMapping, Sequence
 
 from standard_agents.brokers.generators.generator_broker_v1 import GeneratorBrokerV1
+from standard_agents.brokers.redactions._redaction_signals import signal_redacted
 from standard_agents.brokers.redactions.redaction_broker import RedactionBroker
 from standard_agents.models.brokers.generators.resolved_inference import ResolvedInference
 from standard_agents.models.brokers.generators.v1.conversation import (
@@ -56,6 +57,8 @@ class RedactingGeneratorBrokerV1(GeneratorBrokerV1):
         vault: dict[str, str] = {}
 
         redacted_messages = tuple(self._redact_message(message, vault) for message in messages)
+
+        await signal_redacted(vault)
 
         result = await self._generator_broker.generate(
             redacted_messages,
