@@ -175,3 +175,69 @@ async def test_should_signal_a_routing_gate_as_accepting_the_request():
     # then
     assert _kinds(events).count(AgentSignalKind.GATE_ACCEPTED) == 1, (
         "a route is a verdict that lets the request in, with a label riding along")
+
+
+async def test_should_signal_each_ruling_of_the_judge():
+    # given
+    judged = 0
+
+    async def brain(system_prompt, user_prompt):
+        return "FINAL: forty two"
+
+    async def judge(judge_rubric, draft_answer):
+        nonlocal judged
+        judged += 1
+
+        return "0.0" if judged <= 2 else "1.0"
+
+    agent = _agent(brain).on_judge(judge).max_turns(4)
+
+    # when
+    events = await _drain(agent, "what is the answer")
+
+    # then
+    rejections = _signalled(events, AgentSignalKind.JUDGE_REJECTED)
+    acceptances = _signalled(events, AgentSignalKind.JUDGE_ACCEPTED)
+
+    assert len(rejections) == 2, "a draft revised twice is rejected twice"
+
+    assert [rejection.content for rejection in rejections] == [
+        "judge rejected the draft; revising"] * 2, "the prose stays what it was"
+
+    assert len(acceptances) == 1, "the third draft stood, and that ruling is said as well"
+    assert acceptances[0].content == "judge accepted the draft"
+    assert acceptances[0].signal == AgentSignal(AgentSignalKind.JUDGE_ACCEPTED)
+
+    judge_kinds = [
+        kind for kind in _kinds(events)
+        if kind in (AgentSignalKind.JUDGE_REJECTED, AgentSignalKind.JUDGE_ACCEPTED)]
+
+    assert judge_kinds == [
+        AgentSignalKind.JUDGE_REJECTED,
+        AgentSignalKind.JUDGE_REJECTED,
+        AgentSignalKind.JUDGE_ACCEPTED], "in the order the loop made them"
+
+
+async def test_should_signal_the_contract_rejecting_a_draft():
+    # given
+    calls = 0
+
+    async def brain(system_prompt, user_prompt):
+        nonlocal calls
+        calls += 1
+
+        return "FINAL: not json" if calls == 1 else 'FINAL: {"answer": 4}'
+
+    agent = (_agent(brain)
+        .contract('{"type": "object", "required": ["answer"]}')
+        .max_turns(3))
+
+    # when
+    events = await _drain(agent, "what is 2+2, as JSON?")
+
+    # then
+    rejections = _signalled(events, AgentSignalKind.CONTRACT_REJECTED)
+
+    assert len(rejections) == 1, "one draft failed its declared shape, once"
+    assert rejections[0].content == "contract rejected the draft; revising"
+    assert rejections[0].signal == AgentSignal(AgentSignalKind.CONTRACT_REJECTED)
