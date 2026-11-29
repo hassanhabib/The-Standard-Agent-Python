@@ -14,6 +14,8 @@ So every decision the loop makes rides the stream as data, beside the prose, in 
 vocabulary, at the moment it is made.
 """
 
+import asyncio
+
 import pytest
 
 from standard_agents.brokers.approvals.approval_broker import ApprovalDecision
@@ -563,3 +565,76 @@ async def test_should_signal_an_act_the_authority_refused_as_denied_by_the_perim
         AgentSignal(AgentSignalKind.TOOL_DENIED, ("transfer",), reason="perimeter")]
 
     assert denials[0].content == "tool denied: transfer (perimeter)"
+
+
+async def test_should_signal_an_act_held_for_a_person():
+    # given
+    async def request(effect):
+        return ApprovalDecision.PENDING
+
+    transfer = _ScriptedTool("transfer", "sent")
+
+    agent = (_agent(_asks_for_the_tool_once("transfer"))
+        .tool(transfer)
+        .require_approval("transfer")
+        .on_approval(request))
+
+    # when
+    events = await _drain(agent, "send the money")
+
+    # then
+    held = _signalled(events, AgentSignalKind.APPROVAL_REQUIRED)
+
+    assert transfer.runs == 0, "waiting is not consent"
+    assert [stream_event.signal for stream_event in held] == [
+        AgentSignal(AgentSignalKind.APPROVAL_REQUIRED, ("transfer",))]
+
+    assert held[0].content == "an act is waiting for approval; the run is held", (
+        "the prose stays what it was")
+
+    assert AgentSignalKind.TOOL_STARTED not in _kinds(events), "a held act never started"
+
+
+async def test_should_signal_the_budget_the_run_stopped_at():
+    # given
+    async def brain(system_prompt, user_prompt):
+        return "ACTION: calculator: 2+2"
+
+    agent = (_agent(brain)
+        .tool(_ScriptedTool("calculator", "4"))
+        .budget(max_tokens=1)
+        .max_turns(5))
+
+    # when
+    events = await _drain(agent, "what is 2+2?")
+
+    # then
+    exceeded = _signalled(events, AgentSignalKind.BUDGET_EXCEEDED)
+
+    assert [stream_event.signal for stream_event in exceeded] == [
+        AgentSignal(AgentSignalKind.BUDGET_EXCEEDED, ("tokens",))], (
+        "the run stopped once, at the budget that ran out, and says which")
+
+    assert exceeded[0].content == (
+        "The token budget for this request was exhausted before it completed."), (
+        "the prose stays what it was")
+
+
+async def test_should_not_signal_a_cancellation_as_an_exceeded_budget():
+    # given
+    cancellation = asyncio.Event()
+    cancellation.set()
+
+    async def brain(system_prompt, user_prompt):
+        return "FINAL: never asked"
+
+    agent = _agent(brain)
+
+    # when
+    events = [
+        stream_event async for stream_event in agent.process_prompt_stream(
+            "hi", cancellation=cancellation)]
+
+    # then
+    assert AgentSignalKind.BUDGET_EXCEEDED not in _kinds(events), (
+        "a caller asking the run to stop is not a budget running out")
