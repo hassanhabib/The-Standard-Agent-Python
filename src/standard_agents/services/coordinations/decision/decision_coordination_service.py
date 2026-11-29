@@ -35,6 +35,7 @@ from standard_agents.models.foundations.judges.exceptions import (
     JudgeServiceException,
     JudgeValidationException)
 from standard_agents.models.foundations.judges.judgement import Judgement
+from standard_agents.models.loggings.agent_run import AgentRun
 from standard_agents.models.orchestrations.agents.agent_context import AgentContext
 from standard_agents.models.orchestrations.agents.agent_status import AgentStatus
 from standard_agents.models.orchestrations.agents.exceptions import (
@@ -188,6 +189,7 @@ class DecisionCoordinationService:
             set_result: Callable[[AgentContext], None]) -> AsyncIterator[AgentStreamEvent]:
 
         context = _fresh_of_last_turn(context)
+        is_screening = not _was_screened(context.prompt)
         verdict = await self.guardian_service.screen(context.prompt)
         refused = await self._refused_by_gate(context, verdict)
 
@@ -200,6 +202,14 @@ class DecisionCoordinationService:
                 signal=AgentSignal(AgentSignalKind.GATE_REFUSED))
 
             return
+
+        # Said only when the gate was asked: a verdict the run remembered from an earlier turn
+        # is the same decision, and a request screened once is accepted once (SPEC.md 4.14.2).
+        if is_screening:
+            yield AgentStreamEvent(
+                AgentStreamEventType.STATUS,
+                "gate accepted the request",
+                signal=AgentSignal(AgentSignalKind.GATE_ACCEPTED))
 
         context = await self._routed_by_gate(context, verdict)
         resolved_context, is_terminal = await self._resolve_skill_conflict(context)
@@ -455,6 +465,13 @@ class DecisionCoordinationService:
             raw_reply=verdict)
 
         return question_context, True
+
+
+def _was_screened(prompt: str) -> bool:
+    """Whether this run already holds the gate's verdict on this prompt (SPEC.md 4.10)."""
+    run = AgentRun.current()
+
+    return run is not None and run.get_verdict(prompt) is not None
 
 
 def _shape_feedback(verdict: ContractVerdict, draft: str) -> str:
