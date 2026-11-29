@@ -27,6 +27,12 @@ curl -s http://localhost:5000/api/V1/agents/runs \
   -d '{"prompt": "What is 47 * 89?"}'
 ```
 
+Each streamed event is one server-sent event: its kind as the event name, one `data:` line per
+line of content. A `Status` frame that voices a decision also carries a `signal:` field, one line
+of JSON such as `{"kind":"ToolStarted","subjects":["calculator"],"callId":null,"reason":null}`
+(SPEC.md 4.14.2); a client that reads only the event name and data ignores it, as the SSE
+specification requires of an unknown field.
+
 ## Configuration
 
 The host reads the keys the C# host reads, named as it names them, from environment variables
