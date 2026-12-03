@@ -281,3 +281,72 @@ async def test_should_throw_service_exception_on_generate_stream_if_service_erro
 
     assert logging_broker.mock_calls == [
         call.log_error(same_exception_as(expected_brain_service_exception))]
+
+
+def _answered_with_error_exception(
+        http_request_exception: HttpRequestException) -> BrainDependencyException:
+
+    failed_brain_dependency_exception = FailedBrainDependencyException(
+        message="The brain answered 502 Bad Gateway. It is running but failed this request: try "
+            "again, or check the provider.",
+        inner_exception=http_request_exception)
+
+    return BrainDependencyException(
+        message="Brain dependency error occurred, contact support.",
+        inner_exception=failed_brain_dependency_exception)
+
+
+async def test_should_throw_dependency_exception_on_generate_if_the_brain_answered_with_an_error_and_log_it(
+        brain_service,
+        generator_broker,
+        logging_broker,
+        same_exception_as,
+        create_random_string):
+    """Something answered, and answered with an error.
+
+    That is the provider failing the request, not an address with nothing behind it
+    (SPEC.md 4.10, v1.20).
+    """
+    # given
+    random_system_prompt = create_random_string()
+    random_user_prompt = create_random_string()
+    http_request_exception = HttpRequestException(message="Bad Gateway", status_code=502)
+    expected_brain_dependency_exception = _answered_with_error_exception(http_request_exception)
+    generator_broker.generate.side_effect = http_request_exception
+
+    # when
+    with pytest.raises(BrainDependencyException) as raised:
+        await brain_service.generate(random_system_prompt, random_user_prompt)
+
+    # then
+    assert raised.value.same_exception_as(expected_brain_dependency_exception)
+
+    assert logging_broker.mock_calls == [
+        call.log_error(same_exception_as(expected_brain_dependency_exception))]
+
+
+async def test_should_throw_dependency_exception_on_generate_stream_if_the_brain_answered_with_an_error_and_log_it(
+        brain_service,
+        generator_broker,
+        logging_broker,
+        same_exception_as,
+        create_random_string,
+        throwing_stream,
+        drain):
+    """The provider failed the request mid-stream: the next step is the provider (SPEC.md 4.10)."""
+    # given
+    random_system_prompt = create_random_string()
+    random_user_prompt = create_random_string()
+    http_request_exception = HttpRequestException(message="Bad Gateway", status_code=502)
+    expected_brain_dependency_exception = _answered_with_error_exception(http_request_exception)
+    generator_broker.generate_stream.return_value = throwing_stream(http_request_exception)
+
+    # when
+    with pytest.raises(BrainDependencyException) as raised:
+        await drain(brain_service.generate_stream(random_system_prompt, random_user_prompt))
+
+    # then
+    assert raised.value.same_exception_as(expected_brain_dependency_exception)
+
+    assert logging_broker.mock_calls == [
+        call.log_error(same_exception_as(expected_brain_dependency_exception))]
