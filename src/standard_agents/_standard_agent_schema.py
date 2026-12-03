@@ -144,7 +144,9 @@ _DOCUMENT_SECTIONS = (
         _ENDPOINT_EXAMPLE,
         properties=_ENDPOINT_PROPERTIES),
     _DocumentSection(
-        "ruleJudge", "Patterns the judge rejects without a model.", (_ARRAY,), '["as an AI"]',
+        "ruleJudge",
+        "Patterns every answer must contain; a draft missing one is sent back without a model.",
+        (_ARRAY,), '["Sources:"]',
         items_kind=_STRING),
     _DocumentSection(
         "contract", "The JSON Schema the answer must satisfy, embedded.", (_OBJECT,),
