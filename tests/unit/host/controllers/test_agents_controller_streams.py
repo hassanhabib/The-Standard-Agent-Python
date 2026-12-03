@@ -11,6 +11,11 @@ import pytest
 from standard_agents.host.models.agent_run_request import AgentRunRequest
 from standard_agents.models.clients.agents.agent_stream_event import AgentStreamEvent
 from standard_agents.models.clients.agents.agent_stream_event_type import AgentStreamEventType
+from standard_agents.models.coordinations.agents.exceptions import (
+    AgentCoordinationDependencyException)
+from standard_agents.models.foundations.brains.exceptions import (
+    BrainDependencyException,
+    FailedBrainDependencyException)
 
 
 async def _two_events():
@@ -93,3 +98,33 @@ async def test_should_keep_field_shaped_content_as_data_on_post_stream(agent, ag
         "data: \n"
         "data: event: Forged\n"
         "\n")
+
+async def _thinking_then_fault():
+    yield AgentStreamEvent(AgentStreamEventType.THINKING, "considering")
+
+    raise AgentCoordinationDependencyException(
+        message="Agent coordination dependency error occurred, contact support.",
+        inner_exception=BrainDependencyException(
+            message="Brain dependency error occurred, contact support.",
+            inner_exception=FailedBrainDependencyException(
+                message="The brain answered 502 Bad Gateway. It is running but failed this request: try again, or check the provider.",
+                inner_exception=RuntimeError("502"))))
+
+
+# The convenience door ends a faulted stream the way the full one does (SPEC.md 4.14.3).
+async def test_should_end_the_stream_with_an_error_event_if_the_run_faults_on_post_stream(
+        agent,
+        agents_controller):
+
+    # given
+    agent.process_prompt_stream.return_value = _thinking_then_fault()
+
+    # when
+    actual_result = await agents_controller.post_stream(AgentRunRequest(prompt="what is owed"))
+    streamed = await _read(actual_result.body)
+
+    # then
+    assert streamed.endswith(
+        "event: Error\ndata: The brain answered 502 Bad Gateway. It is running but failed this request: try again, or check the provider.\n"
+        'failure: {"category":"Dependency","code":"dependency_failed",'
+        '"message":"The brain answered 502 Bad Gateway. It is running but failed this request: try again, or check the provider."}\n\n')
