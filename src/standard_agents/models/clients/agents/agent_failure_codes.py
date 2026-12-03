@@ -22,3 +22,10 @@ class AgentFailureCodes:
 
     # The run kept asking for an act the ledger had already answered.
     GOING_IN_CIRCLES = "going_in_circles"
+
+    # Something the run depends on (the brain, a tool server, a store) failed or could not be
+    # reached (SPEC.md 4.14.3).
+    DEPENDENCY_FAILED = "dependency_failed"
+
+    # The run faulted for any other reason (SPEC.md 4.14.3).
+    RUN_FAILED = "run_failed"

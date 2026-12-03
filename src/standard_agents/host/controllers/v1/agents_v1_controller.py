@@ -71,7 +71,7 @@ class AgentsV1Controller:
         return StreamResult(
             HTTPStatus.OK,
             "text/event-stream",
-            to_server_sent_events(stream_events))
+            to_server_sent_events(stream_events, cancellation=cancellation))
 
 
 def _is_blank(prompt: str | None) -> bool:
