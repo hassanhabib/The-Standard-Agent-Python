@@ -388,7 +388,12 @@ class AgentHost:
             return request.keep_alive
 
         finally:
+            # Wait for the watch to end, not just ask it to: still reading the connection, it
+            # would race the next request's read on a connection kept alive.
             watcher.cancel()
+
+            with suppress(asyncio.CancelledError):
+                await watcher
 
     def _get_agent(self) -> Agent:
         if self._agent is None:
