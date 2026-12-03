@@ -82,3 +82,18 @@ def test_should_close_every_object_section_in_the_schema():
                 f"'{key}' is validated against a closed property list")
 
     assert open_sections == ["contract"]
+
+
+def test_should_describe_rule_judge_patterns_as_what_every_answer_must_contain():
+    # given: the rule judge passes a draft only when it carries every pattern, so a schema that
+    # calls them patterns to reject teaches an editor to write a judge that refuses every answer
+    rule_judge = schema()["properties"]["ruleJudge"]
+
+    # when
+    description = rule_judge["description"]
+    example = rule_judge["examples"][0][0]
+
+    # then
+    assert description == (
+        "Patterns every answer must contain; a draft missing one is sent back without a model.")
+    assert example == "Sources:"
