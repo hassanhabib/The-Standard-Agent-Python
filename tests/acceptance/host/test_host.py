@@ -8,6 +8,9 @@
 # while the suite stayed green. These stand the real host up and speak HTTP to it. The agent
 # behind the door is a double: the host is the unit here, and the loop has its own suite.
 
+import asyncio
+import http.client
+import json
 from unittest.mock import ANY, call
 
 from standard_agents.models.clients.agents.agent_outcome import AgentOutcome
@@ -111,3 +114,45 @@ async def test_should_post_a_prompt_only_run_through_the_convenience_door(agent,
     assert response.status == 200
     assert response.json() == expected_response
     assert agent.run.call_args_list == [call("what is owed", cancellation=ANY)]
+
+
+async def test_should_answer_a_second_run_on_the_same_connection(agent, serve_host):
+    # given: a caller that keeps its connection open between runs, as HTTP/1.1 does by default,
+    # and runs that take a moment, so the host is watching the connection while each one runs
+    async def run_for_a_moment(*_, **__):
+        await asyncio.sleep(0.05)
+
+        return AgentOutcome("the answer", AgentStatus.RESPONDED)
+
+    agent.run.side_effect = run_for_a_moment
+    expected_response = {"result": "the answer", "status": "Responded"}
+
+    async with serve_host() as client:
+        # when
+        statuses_and_bodies = await asyncio.to_thread(
+            _post_twice_on_one_connection, client, "api/agents/runs", {"prompt": "what is owed"})
+
+    # then: the watch on the first run's connection is over before the second request is read
+    assert statuses_and_bodies == [(200, expected_response), (200, expected_response)]
+
+
+def _post_twice_on_one_connection(client, path: str, document: dict) -> list:
+    connection = http.client.HTTPConnection(
+        client.base_url.hostname, client.base_url.port, timeout=10)
+
+    try:
+        answers = []
+
+        for _ in range(2):
+            connection.request(
+                "POST",
+                "/" + path,
+                body=json.dumps(document).encode("utf-8"),
+                headers={"Content-Type": "application/json"})
+
+            response = connection.getresponse()
+            answers.append((response.status, json.loads(response.read())))
+
+        return answers
+    finally:
+        connection.close()
