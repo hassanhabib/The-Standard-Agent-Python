@@ -61,6 +61,13 @@ _FINAL_PREFIX = "FINAL:"
 _TRANSFER_PREFIX = "TRANSFER:"
 _SAY_PREFIX = "SAY:"
 
+# The revision is the answer the user reads, so the model is told to write it for the user: left
+# to itself, a model answering a review explains itself to the reviewer, and that explanation
+# would reach the user as the opening of the answer.
+_REVISION_INSTRUCTION = (
+    "Reply with the revised answer alone, written for the user, with no remarks about the "
+    "review, the draft or these observations.")
+
 _REFUSE_VERDICT = "refuse"
 _ROUTE_VERDICT = "route"
 _REFUSE_DIRECTION = "Refuse"
@@ -501,11 +508,13 @@ def _shape_feedback(verdict: ContractVerdict, draft: str) -> str:
 
 def _revision_feedback(judgement: Judgement, draft: str) -> str:
     if _is_blank(judgement.reason):
-        return f"A previous draft was rejected on review: {draft}"
+        return (
+            f"A previous draft was rejected on review. {_REVISION_INSTRUCTION} "
+            f"The draft was: {draft}")
 
     return (
         f"A previous draft was rejected on review \u2014 {judgement.reason}. "
-        f"The draft was: {draft}")
+        f"{_REVISION_INSTRUCTION} The draft was: {draft}")
 
 
 def _fresh_of_last_turn(context: AgentContext) -> AgentContext:
