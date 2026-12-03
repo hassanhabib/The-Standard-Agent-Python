@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager
+from http import HTTPStatus
 
 from restfulsense.exceptions import (
     HttpRequestException,
@@ -261,6 +262,10 @@ async def _handling_exceptions(logging_broker: LoggingBroker) -> AsyncIterator[N
 
         raise await _create_and_log_dependency_exception(logging_broker, dependency_exception)
     except HttpRequestException as http_request_exception:
+        if http_request_exception.status_code is not None:
+            raise await _create_and_log_answered_with_error_exception(
+                logging_broker, http_request_exception)
+
         raise await _create_and_log_unreachable_exception(
             logging_broker, http_request_exception)
     except Exception as exception:
@@ -276,6 +281,10 @@ async def _handling_stream_exceptions(logging_broker: LoggingBroker) -> AsyncIte
         raise await _create_and_log_validation_exception(
             logging_broker, invalid_brain_exception)
     except HttpRequestException as http_request_exception:
+        if http_request_exception.status_code is not None:
+            raise await _create_and_log_answered_with_error_exception(
+                logging_broker, http_request_exception)
+
         raise await _create_and_log_unreachable_exception(
             logging_broker, http_request_exception)
     except Exception as exception:
@@ -332,6 +341,36 @@ async def _create_and_log_unreachable_exception(
     await logging_broker.log_critical(brain_dependency_exception)
 
     return brain_dependency_exception
+
+
+async def _create_and_log_answered_with_error_exception(
+        logging_broker: LoggingBroker,
+        http_request_exception: HttpRequestException) -> BrainDependencyException:
+    """Something answered, and answered with an error (SPEC.md 4.10, v1.20).
+
+    The provider is running and failed this request, so it is never reported as unreachable,
+    and the sentence names the status, because "502" and "401" send a person to different places.
+    """
+    failed_brain_dependency_exception = FailedBrainDependencyException(
+        message=f"The brain answered {_status_of(http_request_exception.status_code)}. It is "
+            "running but failed this request: try again, or check the provider.",
+        inner_exception=http_request_exception)
+
+    brain_dependency_exception = BrainDependencyException(
+        message="Brain dependency error occurred, contact support.",
+        inner_exception=failed_brain_dependency_exception)
+
+    await logging_broker.log_error(brain_dependency_exception)
+
+    return brain_dependency_exception
+
+
+def _status_of(status_code: int) -> str:
+    """502 reads "502 Bad Gateway"; a code HTTP does not name is the number alone."""
+    try:
+        return f"{status_code} {HTTPStatus(status_code).phrase}"
+    except ValueError:
+        return f"{status_code}"
 
 
 async def _create_and_log_critical_dependency_exception(
