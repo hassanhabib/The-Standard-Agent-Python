@@ -27,3 +27,7 @@ class NativeReply:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     narration: str | None = None
+
+    # Why the scripted provider stopped (SPEC.md 6.2): a vector that leaves it out scripts a model
+    # that chose to stop, as every vector before the field did.
+    finish_reason: str | None = None

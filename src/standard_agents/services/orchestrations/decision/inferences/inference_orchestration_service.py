@@ -52,6 +52,12 @@ _SAY_PREFIX = "SAY:"
 _RETURN_RESPONSE_DIRECTION = "ReturnResponse"
 _RESPOND_INTENT = "Respond"
 
+# The wire's word for a generation the provider withheld (SPEC.md 6.2), and what the person
+# reads in its place: the Gate's refusal line, because a refusal is a refusal whoever made it.
+_CONTENT_FILTER_FINISH_REASON = "content_filter"
+_REFUSE_DIRECTION = "Refuse"
+_FILTERED_MESSAGE = "I'm not able to help with that."
+
 # The task a transfer hands over when the model names only the agent. The grounded handoff
 # template already carries the user's actual ask ({prompt}), so the task slot states the
 # transfer's meaning rather than repeating the prompt into its own context.
@@ -260,9 +266,28 @@ class InferenceOrchestrationService:
                 context,
                 prompt_tokens=result.prompt_tokens,
                 completion_tokens=result.completion_tokens,
-                narration=result.narration),
+                narration=result.narration,
+
+                # Why the provider stopped, carried so the Decision tier can tell an answer from
+                # a generation that was cut off or filtered (SPEC.md 6.2).
+                finish_reason=result.finish_reason),
             sent=context.system_prompt + _build_user_message(context),
             received=result.content)
+
+        # A generation the provider filtered is a refusal, not an empty answer and not a
+        # non-decision to ask again: the difference is the only thing the caller can act on
+        # (SPEC.md 6.2).
+        if _equals_ordinal_ignore_case(result.finish_reason, _CONTENT_FILTER_FINISH_REASON):
+            await self.logging_broker.log_process(
+                "Decision", "Interpreted → Refuse (the provider filtered the generation)")
+
+            return dataclasses.replace(
+                measured,
+                intent=_REFUSE_DIRECTION,
+                direction_type=_REFUSE_DIRECTION,
+                payload=_FILTERED_MESSAGE,
+                tool_call_id="",
+                raw_reply=result.content)
 
         if not result.has_tool_calls:
             return dataclasses.replace(

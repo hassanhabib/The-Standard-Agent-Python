@@ -65,6 +65,10 @@ class AgentContext:
     # reconcile one against an invoice.
     usage_is_estimated: bool = False
 
+    # Why the provider stopped this turn's generation, as the wire said it; empty when it did
+    # not say, and always empty on the text protocol (SPEC.md 6.2).
+    finish_reason: str = ""
+
     # This turn's act is a transfer: the Brain handed the whole run to a registered agent. Set by
     # Inference when it reads TRANSFER:, cleared on every other intent.
     transferring: bool = False

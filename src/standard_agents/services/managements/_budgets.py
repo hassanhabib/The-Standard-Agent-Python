@@ -10,6 +10,8 @@ that cannot tell "I will not" from "I ran out" cannot decide whether to retry, a
 run's result is not an answer.
 """
 
+from collections.abc import Sequence
+
 from standard_agents.models.clients.agents.agent_failure import AgentFailure
 from standard_agents.models.clients.agents.agent_failure_category import AgentFailureCategory
 from standard_agents.models.clients.agents.agent_failure_codes import AgentFailureCodes
@@ -50,22 +52,30 @@ def budget_exceeded(stopped_because: str) -> AgentSignal | None:
 
 def circles_message(identical_call_limit: int) -> str:
     """What a run that kept asking for an act the ledger already answered says (SPEC.md 4.10)."""
+    return f"{_circles_sentence(identical_call_limit)}; nothing was delivered."
+
+
+def circles_message_after_changes(identical_call_limit: int) -> str:
+    """The same stop after a change, where "nothing was delivered" would be false (v1.22)."""
+    return f"{_circles_sentence(identical_call_limit)}."
+
+
+def _circles_sentence(identical_call_limit: int) -> str:
     return (
         f"I asked for the same thing {identical_call_limit} times and stopped: the run was going "
-        "in circles, so it ended rather than spend the rest of its turns the same way; nothing "
-        "was delivered.")
+        "in circles, so it ended rather than spend the rest of its turns the same way")
 
 
 def stopped_failure(
         stopped_because: str,
         result: str,
-        going_in_circles_message: str) -> AgentFailure | None:
+        going_in_circles_messages: Sequence[str]) -> AgentFailure | None:
     """Which kind of stop it was, as a code for the caller that switches on codes.
 
     The message is the whole result the run carries, so a caller reading either one is told the
     same thing (SPEC.md 3.6, v1.14).
     """
-    if stopped_because == going_in_circles_message:
+    if stopped_because in going_in_circles_messages:
         return AgentFailure(
             AgentFailureCategory.SERVICE, AgentFailureCodes.GOING_IN_CIRCLES, result)
 

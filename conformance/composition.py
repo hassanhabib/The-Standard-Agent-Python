@@ -110,13 +110,19 @@ class VectorComposition:
         # The honoring Brain by default; the one that never opted in when the vector certifies
         # degradation, so the interface's real default is what degrades, not a simulation.
         self.honoring_generator = (
-            ScriptedHonoringGeneratorBroker(vector.generator_replies, vector.transient_failures)
+            ScriptedHonoringGeneratorBroker(
+                vector.generator_replies,
+                vector.transient_failures,
+                vector.generator_faults_when_exhausted)
             if vector.broker_honors_request else None)
 
         scripted_generator: GeneratorBroker = (
             self.honoring_generator
             if self.honoring_generator is not None
-            else ScriptedGeneratorBroker(vector.generator_replies, vector.transient_failures))
+            else ScriptedGeneratorBroker(
+                vector.generator_replies,
+                vector.transient_failures,
+                vector.generator_faults_when_exhausted))
 
         # Wrapped rather than replaced, so the real Brain path (redaction, rehydration,
         # streaming buffers) is what gets certified.

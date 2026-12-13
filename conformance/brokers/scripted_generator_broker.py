@@ -21,10 +21,19 @@ class ScriptedGeneratorBroker(GeneratorBroker):
     interface's real default rather than a simulation of it.
     """
 
-    def __init__(self, replies: Sequence[str], transient_failures: int = 0) -> None:
+    def __init__(
+            self,
+            replies: Sequence[str],
+            transient_failures: int = 0,
+            faults_when_exhausted: bool = False) -> None:
+
         self._replies = replies
         self._index = 0
         self._remaining_transient_failures = transient_failures
+
+        # The shape of a provider that went away mid-run (SPEC.md 4.10, v1.22): every reply the
+        # script holds is given once, then every call after them fails.
+        self._faults_when_exhausted = faults_when_exhausted
 
     async def generate(
             self,
@@ -40,6 +49,11 @@ class ScriptedGeneratorBroker(GeneratorBroker):
 
             raise HttpRequestException(
                 "scripted transient failure",
+                status_code=HTTPStatus.SERVICE_UNAVAILABLE)
+
+        if self._faults_when_exhausted and self._index >= len(self._replies):
+            raise HttpRequestException(
+                "scripted provider failure",
                 status_code=HTTPStatus.SERVICE_UNAVAILABLE)
 
         return self._next_reply()

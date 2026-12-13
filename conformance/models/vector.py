@@ -76,6 +76,10 @@ class Vector:
     # failure before succeeding, so retry can be certified without a real network.
     cancel_before_start: bool = False
     transient_failures: int = 0
+
+    # The Brain fails every call once its scripted replies are spent: a provider that went away
+    # after the first act (SPEC.md 4.10, v1.22).
+    generator_faults_when_exhausted: bool = False
     retries: int = 0
     max_turns: int | None = None
 

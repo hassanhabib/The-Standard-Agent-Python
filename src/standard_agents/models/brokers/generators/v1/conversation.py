@@ -82,6 +82,11 @@ class GenerationResult:
     prompt_tokens: int = 0
     completion_tokens: int = 0
 
+    # Why the provider stopped, in the wire's own words ("stop", "length", "content_filter",
+    # "tool_calls"), empty when it did not say (SPEC.md 6.2). The Decision tier reads it to tell
+    # an answer from a generation that was cut off or withheld.
+    finish_reason: str = ""
+
     @property
     def has_tool_calls(self) -> bool:
         return bool(self.tool_calls)
