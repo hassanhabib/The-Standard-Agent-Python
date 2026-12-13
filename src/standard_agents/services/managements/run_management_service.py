@@ -70,10 +70,19 @@ from standard_agents.services.managements._budgets import (
     TOKEN_BUDGET_MESSAGE,
     budget_exceeded,
     circles_message,
+    circles_message_after_changes,
     stopped_failure)
 from standard_agents.services.managements._citations import is_citing_knowledge, with_citations
 from standard_agents.services.managements._run_events import RunEvents
 from standard_agents.services.managements._screening import is_refusal, withheld
+from standard_agents.services.managements._stops import (
+    NOTHING_UNWOUND,
+    Unwinding,
+    deepest_own_message_of,
+    faulted_failure,
+    run_performed_a_change,
+    stop_result,
+    what_was_done)
 from standard_agents.services.managements._sessions import (
     checkpoint,
     completed,
@@ -92,6 +101,10 @@ _RETRIES_EXHAUSTED_MESSAGE = "I can't help with that at the moment."
 
 _TURNS_EXHAUSTED_MESSAGE = (
     "I ran out of turns before an answer was ready; nothing was delivered.")
+
+# The same stop, told after a change: "nothing was delivered" would be false of a run that wrote
+# a file before its turns ran out, and what WAS done follows (SPEC.md 4.10, v1.22).
+_TURNS_EXHAUSTED_AFTER_CHANGES_MESSAGE = "I ran out of turns before an answer was ready."
 
 # Above the default turn cap, so a composition that never set it is bounded by the turn cap
 # exactly as before (SPEC.md 4.10, v1.14).
@@ -461,88 +474,112 @@ class RunManagementService:
         # One estimate in the sum makes the sum an estimate (SPEC.md 3.4).
         run_usage = AgentUsage.EMPTY
 
-        for turn in range(self.max_turns):
-            stopped_because = self._stopped_because(spend, started_on, cancellation)
+        # A fault after a change (SPEC.md 4.10, v1.22): the run wrote a file, then lost its model.
+        # The write happened whatever the fault says, so the run ends as a stop that says what it
+        # did, not as a bare error with an empty answer. Watched live: a page of 25,943 characters
+        # sat on disk, the provider answered "model not available" three times, and the run ended
+        # failed and empty. A fault that found nothing performed surfaces as it always did,
+        # unwound first; a cancellation mid-turn is a cancellation.
+        faulted: AgentFailure | None = None
 
-            if stopped_because is not None:
-                break
+        try:
+            for turn in range(self.max_turns):
+                stopped_because = self._stopped_because(spend, started_on, cancellation)
 
-            # Scoped to the iteration: continue and break both close the turn span.
-            with self.telemetry_broker.start_turn(turn) or nullcontext():
-                await self.logging_broker.log_turn(turn)
-
-                await self.logging_broker.log_step(AgentStep.DATA)
-                context = await self._recall_or_unwind(context)
-
-                # What this turn advertises to the Brain, said before the Brain is asked
-                # (SPEC.md 4.14.2, 4.15).
-                await _signal_offering(run, offering)
-
-                await self.logging_broker.log_step(AgentStep.DECISION)
-                context = await self._think(context, streaming, run_events)
-
-                spend.add_tokens(context.prompt_tokens, context.completion_tokens)
-
-                run_usage = AgentUsage(
-                    prompt_tokens=run_usage.prompt_tokens + context.prompt_tokens,
-                    completion_tokens=run_usage.completion_tokens + context.completion_tokens,
-                    is_estimated=run_usage.is_estimated or context.usage_is_estimated)
-
-                self.telemetry_broker.record_turn_usage(
-                    context.prompt_tokens, context.completion_tokens, context.usage_is_estimated)
-
-                # What the run has spent so far, said the moment it is known (SPEC.md 4.14.1):
-                # the count the budget reads, not a second one. Before a revision's continue,
-                # because a draft sent back was still written.
-                await run_events.write(AgentStreamEvent(
-                    AgentStreamEventType.USAGE, str(run_usage.total_tokens), usage=run_usage))
-
-                if context.status is AgentStatus.REVISING:
-                    await self.logging_broker.log_outcome(f"turn {turn}: revising")
-
-                    continue
-
-                await self.logging_broker.log_step(AgentStep.DIRECTION)
-
-                # Voiced before the act it announces, screened first (SPEC.md Invariant 5).
-                await self._voice_narration(context, run_events)
-
-                # Cleared before the act, so a transfer below reads how THIS act ended and never
-                # a handoff from an earlier turn.
-                run.handoff_outcome = None
-
-                # Screened before the Tool event below: a caller watching the stream must not
-                # receive the text the Brain was protected from (SPEC.md 4.9).
-                observed_before = len(context.observations)
-
-                context = await self._act_or_unwind(context)
-                context = await self._screened_or_unwind(context, observed_before)
-
-                # A transfer is terminal by meaning: the specialist's answer IS the answer. It is
-                # adopted only when the specialist actually responded; a handoff that was held,
-                # refused or failed stays an observation, and the loop keeps working the task.
-                if (context.transferring
-                        and context.status is AgentStatus.WORKING
-                        and run.handoff_outcome is not None
-                        and run.handoff_outcome.status is AgentStatus.RESPONDED):
-
-                    context = dataclasses.replace(context, status=AgentStatus.RESPONDED)
-
-                # After the Judge, before the Response event and the session write, so every
-                # door carries the one cited answer (SPEC.md 4.2).
-                if citing_knowledge:
-                    context = with_citations(context, self.knowledge_citation_prefix)
-
-                await self.logging_broker.log_outcome(
-                    f"turn {turn}: {_status_name(context.status)}")
-
-                await self._deliver(context, run_events)
-
-                if context.status is not AgentStatus.WORKING:
+                if stopped_because is not None:
                     break
 
+                # Scoped to the iteration: continue and break both close the turn span.
+                with self.telemetry_broker.start_turn(turn) or nullcontext():
+                    await self.logging_broker.log_turn(turn)
+
+                    await self.logging_broker.log_step(AgentStep.DATA)
+                    context = await self.data_coordination_service.recall(context)
+
+                    # What this turn advertises to the Brain, said before the Brain is asked
+                    # (SPEC.md 4.14.2, 4.15).
+                    await _signal_offering(run, offering)
+
+                    await self.logging_broker.log_step(AgentStep.DECISION)
+                    context = await self._think(context, streaming, run_events)
+
+                    spend.add_tokens(context.prompt_tokens, context.completion_tokens)
+
+                    run_usage = AgentUsage(
+                        prompt_tokens=run_usage.prompt_tokens + context.prompt_tokens,
+                        completion_tokens=run_usage.completion_tokens + context.completion_tokens,
+                        is_estimated=run_usage.is_estimated or context.usage_is_estimated)
+
+                    self.telemetry_broker.record_turn_usage(
+                        context.prompt_tokens, context.completion_tokens, context.usage_is_estimated)
+
+                    # What the run has spent so far, said the moment it is known (SPEC.md 4.14.1):
+                    # the count the budget reads, not a second one. Before a revision's continue,
+                    # because a draft sent back was still written.
+                    await run_events.write(AgentStreamEvent(
+                        AgentStreamEventType.USAGE, str(run_usage.total_tokens), usage=run_usage))
+
+                    if context.status is AgentStatus.REVISING:
+                        await self.logging_broker.log_outcome(f"turn {turn}: revising")
+
+                        continue
+
+                    await self.logging_broker.log_step(AgentStep.DIRECTION)
+
+                    # Voiced before the act it announces, screened first (SPEC.md Invariant 5).
+                    await self._voice_narration(context, run_events)
+
+                    # Cleared before the act, so a transfer below reads how THIS act ended and never
+                    # a handoff from an earlier turn.
+                    run.handoff_outcome = None
+
+                    # Screened before the Tool event below: a caller watching the stream must not
+                    # receive the text the Brain was protected from (SPEC.md 4.9).
+                    observed_before = len(context.observations)
+
+                    context = await self.direction_coordination_service.act(context)
+                    context = await self._screened(context, observed_before)
+
+                    # A transfer is terminal by meaning: the specialist's answer IS the answer. It is
+                    # adopted only when the specialist actually responded; a handoff that was held,
+                    # refused or failed stays an observation, and the loop keeps working the task.
+                    if (context.transferring
+                            and context.status is AgentStatus.WORKING
+                            and run.handoff_outcome is not None
+                            and run.handoff_outcome.status is AgentStatus.RESPONDED):
+
+                        context = dataclasses.replace(context, status=AgentStatus.RESPONDED)
+
+                    # After the Judge, before the Response event and the session write, so every
+                    # door carries the one cited answer (SPEC.md 4.2).
+                    if citing_knowledge:
+                        context = with_citations(context, self.knowledge_citation_prefix)
+
+                    await self.logging_broker.log_outcome(
+                        f"turn {turn}: {_status_name(context.status)}")
+
+                    await self._deliver(context, run_events)
+
+                    if context.status is not AgentStatus.WORKING:
+                        break
+        except asyncio.CancelledError:
+            await self._unwind()
+
+            raise
+        except Exception as exception:
+            if not run_performed_a_change():
+                # Every step of the one loop unwinds before its fault surfaces: a run that
+                # performed effects and then failed is not left with them standing unannounced.
+                await self._unwind()
+
+                raise
+
+            mapped = await _mapped_and_logged(self.logging_broker, exception)
+            stopped_because = deepest_own_message_of(mapped)
+            faulted = faulted_failure(mapped, stopped_because)
+
         if stopped_because is not None:
-            return await self._stopped(context, stopped_because, run_events, run_usage)
+            return await self._stopped(context, stopped_because, faulted, run_events, run_usage)
 
         if context.status is AgentStatus.WORKING:
             return await self._out_of_turns(context, run_events, run_usage)
@@ -559,11 +596,11 @@ class RunManagementService:
         A host's generator sees on each door the calls it always saw.
         """
         if not streaming:
-            return await self._thought_or_unwind(context)
+            return await self.decision_coordination_service.think(context)
 
         decision_stream = self.decision_coordination_service.think_stream(context)
 
-        async with aclosing(self._unwound_on_fault(decision_stream)) as decision_events:
+        async with aclosing(aiter(decision_stream)) as decision_events:
             async for decision_event in decision_events:
                 await run_events.write(decision_event)
 
@@ -593,42 +630,42 @@ class RunManagementService:
             self,
             context: AgentContext,
             stopped_because: str,
+            faulted: AgentFailure | None,
             run_events: RunEvents,
             run_usage: AgentUsage) -> AgentOutcome:
-        """Cancelled, out of budget, or going in circles.
+        """Cancelled, out of budget, going in circles, or faulted after a change.
 
         Reported as a Status rather than a Response, because it is not an answer, and never
         remembered or written back as one: the next prompt would otherwise be told the agent
-        said something it never said (SPEC.md 4.10, 4.11).
+        said something it never said (SPEC.md 4.10, 4.11). The one Status event carries the
+        whole stop: why, what compensation left, what was done, and the failure record, so an
+        exposer reading the stream can end it with the error the stop is (SPEC.md 3.6, 4.14.3,
+        v1.22).
         """
         await self.logging_broker.log_outcome(f"stopped: {stopped_because}")
-
-        await run_events.write(AgentStreamEvent(
-            AgentStreamEventType.STATUS,
-            stopped_because,
-            signal=budget_exceeded(stopped_because)))
         context = dataclasses.replace(context, status=AgentStatus.FAILED)
 
         # A run that stopped without delivering an answer may have left effects behind
         # (SPEC.md 4.9); the caller is told what was unwound and what stood.
-        stopped_unwound = await self._unwind()
+        unwinding = await self._unwind()
+        stopped_result = stop_result(stopped_because, unwinding.report, what_was_done(unwinding))
 
-        if stopped_unwound:
-            await run_events.write(
-                AgentStreamEvent(AgentStreamEventType.STATUS, stopped_unwound))
+        failure = (
+            dataclasses.replace(faulted, message=stopped_result) if faulted is not None
+            else stopped_failure(stopped_because, stopped_result, self._circles_messages))
+
+        await run_events.write(AgentStreamEvent(
+            AgentStreamEventType.STATUS,
+            stopped_result,
+            signal=budget_exceeded(stopped_because),
+            failure=failure))
 
         await self.logging_broker.log_outcome(f"done: {_status_name(context.status)}")
 
         self.telemetry_broker.record_run_outcome(
             _status_name(context.status), run_usage.prompt_tokens, run_usage.completion_tokens)
 
-        stopped_result = (
-            f"{stopped_because} {stopped_unwound}" if stopped_unwound else stopped_because)
-
-        return AgentOutcome(
-            stopped_result,
-            AgentStatus.FAILED,
-            failure=stopped_failure(stopped_because, stopped_result, self._circles_message))
+        return AgentOutcome(stopped_result, AgentStatus.FAILED, failure=failure)
 
     async def _out_of_turns(
             self,
@@ -641,15 +678,22 @@ class RunManagementService:
         way, and no session write, so the next prompt resumes the interrupted run. The status
         stays WORKING: the run stopped mid-work (SPEC.md 4.10, 4.11).
         """
-        await self.logging_broker.log_outcome(f"stopped: {_TURNS_EXHAUSTED_MESSAGE}")
+        turns_exhausted = (
+            _TURNS_EXHAUSTED_AFTER_CHANGES_MESSAGE if run_performed_a_change()
+            else _TURNS_EXHAUSTED_MESSAGE)
 
-        await run_events.write(
-            AgentStreamEvent(AgentStreamEventType.STATUS, _TURNS_EXHAUSTED_MESSAGE))
+        await self.logging_broker.log_outcome(f"stopped: {turns_exhausted}")
 
-        capped_unwound = await self._unwind()
+        unwinding = await self._unwind()
+        capped_result = stop_result(turns_exhausted, unwinding.report, what_was_done(unwinding))
 
-        if capped_unwound:
-            await run_events.write(AgentStreamEvent(AgentStreamEventType.STATUS, capped_unwound))
+        # With the code that says why, beside the status that says it stopped mid-work
+        # (SPEC.md 3.6, v1.14).
+        failure = AgentFailure(
+            AgentFailureCategory.SERVICE, AgentFailureCodes.TURNS_EXHAUSTED, capped_result)
+
+        await run_events.write(AgentStreamEvent(
+            AgentStreamEventType.STATUS, capped_result, failure=failure))
 
         await self.logging_broker.log_outcome(f"done: {_status_name(context.status)}")
 
@@ -658,17 +702,7 @@ class RunManagementService:
         self.telemetry_broker.record_run_outcome(
             _status_name(context.status), run_usage.prompt_tokens, run_usage.completion_tokens)
 
-        capped_result = (
-            f"{_TURNS_EXHAUSTED_MESSAGE} {capped_unwound}" if capped_unwound
-            else _TURNS_EXHAUSTED_MESSAGE)
-
-        # With the code that says why, beside the status that says it stopped mid-work
-        # (SPEC.md 3.6, v1.14).
-        return AgentOutcome(
-            capped_result,
-            context.status,
-            failure=AgentFailure(
-                AgentFailureCategory.SERVICE, AgentFailureCodes.TURNS_EXHAUSTED, capped_result))
+        return AgentOutcome(capped_result, context.status, failure=failure)
 
     async def _concluded(
             self,
@@ -846,7 +880,8 @@ class RunManagementService:
             return exhaustion
 
         if self._is_going_in_circles():
-            return self._circles_message
+            return (circles_message_after_changes(self.identical_call_limit)
+                    if run_performed_a_change() else self._circles_message)
 
         return None
 
@@ -885,81 +920,25 @@ class RunManagementService:
     def _circles_message(self) -> str:
         return circles_message(self.identical_call_limit)
 
-    # Every step of the loop unwinds through one of these: a fault in any step of a run that
-    # performed effects unwinds before it surfaces.
-    async def _recall_or_unwind(self, context: AgentContext) -> AgentContext:
-        try:
-            return await self.data_coordination_service.recall(context)
-        except Exception:
-            await self._unwind()
+    @property
+    def _circles_messages(self) -> tuple[str, str]:
+        return (self._circles_message, circles_message_after_changes(self.identical_call_limit))
 
-            raise
-
-    async def _thought_or_unwind(self, context: AgentContext) -> AgentContext:
-        try:
-            return await self.decision_coordination_service.think(context)
-        except Exception:
-            await self._unwind()
-
-            raise
-
-    async def _act_or_unwind(self, context: AgentContext) -> AgentContext:
-        try:
-            return await self.direction_coordination_service.act(context)
-        except Exception:
-            await self._unwind()
-
-            raise
-
-    async def _unwound_on_fault(
-            self,
-            decision_stream: DecisionStream) -> AsyncIterator[AgentStreamEvent]:
-        """Think's streamed protocol faults inside an enumeration.
-
-        So the enumeration advances inside the unwinding and yields outside it.
-        """
-        decision_events = aiter(decision_stream)
-
-        async with aclosing(decision_events):
-            while True:
-                try:
-                    decision_event = await anext(decision_events)
-                except StopAsyncIteration:
-                    return
-                except Exception:
-                    await self._unwind()
-
-                    raise
-
-                yield decision_event
-
-    async def _screened_or_unwind(
-            self,
-            context: AgentContext,
-            observed_before: int) -> AgentContext:
-
-        # Screening asks Decision for a verdict, and a model call can fail like any other.
-        try:
-            return await self._screened(context, observed_before)
-        except Exception:
-            await self._unwind()
-
-            raise
-
-    async def _unwind(self) -> str:
+    async def _unwind(self) -> Unwinding:
         """Unwind what a run that stopped without an answer left behind (SPEC.md 4.9).
 
         Compensation asks Direction to unwind the effects, and the caller is told what stood:
         reporting a run cleanly unwound when it was not is worse than never offering
-        compensation at all.
+        compensation at all. The outcomes come back too, so what was done can list only the
+        changes that still stand (SPEC.md 4.10, v1.22).
         """
         if not self.compensate_on_failure:
-            return ""
+            return NOTHING_UNWOUND
 
         outcomes = await self.direction_coordination_service.compensate_run()
 
         if len(outcomes) == 0:
-            return ""
+            return NOTHING_UNWOUND
 
         undone_count = sum(1 for outcome in outcomes if outcome.undone)
         report = f"Unwound {undone_count} of {len(outcomes)} effects."
@@ -967,7 +946,7 @@ class RunManagementService:
 
         await self.logging_broker.log_outcome(f"compensated: {report}")
 
-        return f"{report} {' '.join(standing)}" if standing else report
+        return Unwinding(f"{report} {' '.join(standing)}" if standing else report, tuple(outcomes))
 
     async def _voice_narration(self, context: AgentContext, run_events: RunEvents) -> None:
         """The agent says what it is about to do, in the user's language (SPEC.md 6.0).

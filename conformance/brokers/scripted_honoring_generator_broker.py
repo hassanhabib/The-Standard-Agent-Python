@@ -22,8 +22,13 @@ class ScriptedHonoringGeneratorBroker(GeneratorBroker):
     interface's real default rather than a simulation of it.
     """
 
-    def __init__(self, replies: Sequence[str], transient_failures: int = 0) -> None:
-        self._inner = ScriptedGeneratorBroker(replies, transient_failures)
+    def __init__(
+            self,
+            replies: Sequence[str],
+            transient_failures: int = 0,
+            faults_when_exhausted: bool = False) -> None:
+
+        self._inner = ScriptedGeneratorBroker(replies, transient_failures, faults_when_exhausted)
         self._inferences: list[ResolvedInference] = []
 
     @property

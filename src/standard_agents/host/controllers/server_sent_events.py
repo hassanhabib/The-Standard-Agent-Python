@@ -19,9 +19,11 @@ from collections.abc import AsyncIterator
 
 from xeption import Xeption
 
+from standard_agents.models.clients.agents.agent_failure import AgentFailure
 from standard_agents.models.clients.agents.agent_failure_category import AgentFailureCategory
 from standard_agents.models.clients.agents.agent_failure_codes import AgentFailureCodes
 from standard_agents.models.clients.agents.agent_stream_event import AgentStreamEvent
+from standard_agents.models.clients.agents.agent_stream_event_type import AgentStreamEventType
 
 # CR, LF and CRLF all end a line in server-sent events; CRLF first so it splits as one.
 _LINE_TERMINATORS = re.compile(r"\r\n|\n|\r")
@@ -40,6 +42,14 @@ async def to_server_sent_events(
     try:
         async for stream_event in stream_events:
             yield to_server_sent_event(stream_event)
+
+            # A stop that was a fault (SPEC.md 4.10, v1.22) reaches the exposer as a Status event
+            # that carries the failure, not as an exception; the stream still ends with the Error
+            # frame a consumer switches on, built from that record.
+            if _ends_the_stream(stream_event):
+                assert stream_event.failure is not None
+
+                yield failure_frame(stream_event.failure)
     except Exception as fault:
         if cancellation is not None and cancellation.is_set():
             return
@@ -60,19 +70,36 @@ def to_error_frame(fault: Exception) -> str:
         if category in (AgentFailureCategory.DEPENDENCY, AgentFailureCategory.DEPENDENCY_VALIDATION)
         else AgentFailureCodes.RUN_FAILED)
 
-    message = _deepest_own_message_of(fault)
+    return failure_frame(AgentFailure(category, code, _deepest_own_message_of(fault)))
 
+
+def failure_frame(failure: AgentFailure) -> str:
+    """The Error frame built from a failure record: a stop's, or a fault's."""
     frame = ["event: Error\n"]
-    frame.extend(f"data: {message_line}\n" for message_line in _LINE_TERMINATORS.split(message))
 
-    failure = json.dumps(
-        {"category": _pascal_case(category.name), "code": code, "message": message},
-        separators=(",", ":"),
-        ensure_ascii=False)
+    frame.extend(
+        f"data: {message_line}\n" for message_line in _LINE_TERMINATORS.split(failure.message))
 
-    frame.append(f"failure: {failure}\n\n")
+    frame.append(f"failure: {_failure_json(failure)}\n\n")
 
     return "".join(frame)
+
+
+def _ends_the_stream(stream_event: AgentStreamEvent) -> bool:
+    return (stream_event.type is AgentStreamEventType.STATUS
+            and stream_event.failure is not None
+            and stream_event.failure.code in (
+                AgentFailureCodes.DEPENDENCY_FAILED, AgentFailureCodes.RUN_FAILED))
+
+
+def _failure_json(failure: AgentFailure) -> str:
+    return json.dumps(
+        {
+            "category": _pascal_case(failure.category.name),
+            "code": failure.code,
+            "message": failure.message},
+        separators=(",", ":"),
+        ensure_ascii=False)
 
 
 def _category_of(fault: Exception) -> AgentFailureCategory:
@@ -127,6 +154,12 @@ def to_server_sent_event(stream_event: AgentStreamEvent) -> str:
     # its data reads exactly what it read before.
     if stream_event.signal is not None:
         frame.append(f"signal: {_signal_json(stream_event)}\n")
+
+    # The failure record as a field of the frame whose event carries it (SPEC.md 3.6, 4.14,
+    # v1.22), so a consumer reading the Status frame that reports a stop has the code beside
+    # the words.
+    if stream_event.failure is not None:
+        frame.append(f"failure: {_failure_json(stream_event.failure)}\n")
 
     frame.append("\n")
 
