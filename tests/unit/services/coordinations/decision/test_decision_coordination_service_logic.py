@@ -320,14 +320,14 @@ async def test_should_carry_native_narration_on_think(
     assert actual_context.narration == "Let me check..."
 
 
-async def test_should_return_empty_answer_without_judging_on_think(
+async def test_should_revise_an_empty_answer_without_judging_on_think(
         decision_coordination_service,
         brain_service,
         judge_service,
         create_random_agent_context,
         setup_gate_allows):
 
-    # given
+    # given: an empty reply is a non-decision, sent back and never judged (SPEC.md 6.2, v1.21)
     input_context = create_random_agent_context()
     setup_gate_allows()
     brain_service.generate.return_value = "FINAL:"
@@ -336,8 +336,7 @@ async def test_should_return_empty_answer_without_judging_on_think(
     actual_context = await decision_coordination_service.think(input_context)
 
     # then
-    assert actual_context.direction_type == "ReturnResponse"
-    assert actual_context.payload == ""
+    assert actual_context.status is AgentStatus.REVISING
     assert judge_service.evaluate.mock_calls == []
 
 
