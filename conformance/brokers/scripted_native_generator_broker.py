@@ -73,4 +73,5 @@ class ScriptedNativeGeneratorBroker(GeneratorBrokerV1):
                 ModelToolCall(call.id, call.name, call.arguments_json)
                 for call in reply.tool_calls or ()),
             prompt_tokens=reply.prompt_tokens,
-            completion_tokens=reply.completion_tokens)
+            completion_tokens=reply.completion_tokens,
+            finish_reason=reply.finish_reason or "")

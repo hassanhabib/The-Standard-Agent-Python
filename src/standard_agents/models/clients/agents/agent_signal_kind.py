@@ -34,6 +34,10 @@ class AgentSignalKind(Enum):
     # The draft failed its declared contract and is being revised (SPEC.md 4.2).
     CONTRACT_REJECTED = "ContractRejected"
 
+    # The final draft was not a decision: no words and no call, or cut off at the output
+    # limit; it is being revised (SPEC.md 6.2).
+    NON_DECISION = "NonDecision"
+
     # The tools this turn offers the Brain, after selection and the perimeter.
     TOOLS_OFFERED = "ToolsOffered"
 

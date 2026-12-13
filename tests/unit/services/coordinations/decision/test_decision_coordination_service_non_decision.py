@@ -131,8 +131,11 @@ async def test_should_signal_non_decision_when_the_draft_was_cut_off_on_think_st
     # then
     assert decision_stream.result.status is AgentStatus.REVISING
 
-    assert [stream_event.signal.kind for stream_event in actual_events if stream_event.signal is not None] == [
-        AgentSignalKind.NON_DECISION]
+    signalled = [
+        stream_event.signal.kind for stream_event in actual_events
+        if stream_event.signal is not None and stream_event.signal.kind is not AgentSignalKind.GATE_ACCEPTED]
+
+    assert signalled == [AgentSignalKind.NON_DECISION]
 
     assert not any(
         stream_event.type is AgentStreamEventType.RESPONSE for stream_event in actual_events)

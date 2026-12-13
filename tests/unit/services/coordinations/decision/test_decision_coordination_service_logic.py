@@ -7,6 +7,7 @@ from unittest.mock import call
 
 import pytest
 
+from standard_agents.models.orchestrations.agents.agent_status import AgentStatus
 from standard_agents.models.brokers.generators.v1.conversation import (
     GenerationResult,
     ModelToolCall)
@@ -473,7 +474,7 @@ async def test_should_swallow_unterminated_say_line_on_think_stream_flush(
     """The stream can end mid-narration: a SAY line with no newline ever.
 
     The prose is still swallowed, never leaked as thinking, and still reaches the loop on the
-    context, while the empty remainder closes the turn through the empty-answer path.
+    context, while the empty remainder is a non-decision the turn is sent back to revise.
     """
     # given
     input_context = create_random_agent_context()
@@ -490,7 +491,7 @@ async def test_should_swallow_unterminated_say_line_on_think_stream_flush(
         for stream_event in actual_events)
 
     assert decision_stream.result.narration == "Working on it"
-    assert decision_stream.result.direction_type == "ReturnResponse"
+    assert decision_stream.result.status is AgentStatus.REVISING
     assert decision_stream.result.payload == ""
 
 

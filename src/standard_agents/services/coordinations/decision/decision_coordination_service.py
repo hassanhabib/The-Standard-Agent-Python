@@ -72,6 +72,23 @@ _REFUSE_VERDICT = "refuse"
 _ROUTE_VERDICT = "route"
 _REFUSE_DIRECTION = "Refuse"
 _RETURN_RESPONSE_DIRECTION = "ReturnResponse"
+
+# What the next attempt is told after a non-decision (SPEC.md 6.2). The draft itself is not
+# repeated: an empty one has nothing to repeat.
+_EMPTY_REPLY_FEEDBACK = (
+    "A previous reply was empty: no words and no tool call. An empty reply is never an "
+    "answer. Reply with one tool call, or with the answer written for the user.")
+
+# Words the provider cut at its output limit were the model's working, never a reply: told so,
+# and told to take a smaller step, because the same step asked again ends the same way.
+_CUT_OFF_REPLY_FEEDBACK = (
+    "A previous reply was cut off at the output limit after {0} tokens, before it made a tool "
+    "call or finished an answer, so it was discarded and nobody read it. Take a smaller "
+    "step this time: one tool call, or a shorter answer written for the user. Never "
+    "repeat a reply that long.")
+
+# The wire's word for a generation stopped at max_tokens (SPEC.md 6.2).
+_LENGTH_FINISH_REASON = "length"
 _RESPOND_INTENT = "Respond"
 _AWAIT_INPUT_DIRECTION = "AwaitInput"
 _CONFLICT_PREFIX = "CONFLICT:"
@@ -144,10 +161,10 @@ class DecisionCoordinationService:
             if not _equals_ordinal_ignore_case(decided.direction_type, _RETURN_RESPONSE_DIRECTION):
                 return decided
 
-            # An empty answer is nothing to judge: a judge would (rightly) reject blank input,
-            # which would crash the turn. Return it as it is; the brain had nothing to say.
-            if _is_blank(decided.payload):
-                return decided
+            not_decided = await self._revising_a_non_decision(context, decided)
+
+            if not_decided is not None:
+                return not_decided
 
             revising, _ = await self._rejected_by_guardians(context, decided)
 
@@ -251,8 +268,15 @@ class DecisionCoordinationService:
 
             return
 
-        if _is_blank(decided.payload):
-            set_result(decided)
+        not_decided = await self._revising_a_non_decision(context, decided)
+
+        if not_decided is not None:
+            set_result(not_decided)
+
+            yield AgentStreamEvent(
+                AgentStreamEventType.STATUS,
+                "the draft was not a decision; revising",
+                signal=AgentSignal(AgentSignalKind.NON_DECISION))
 
             return
 
@@ -293,6 +317,42 @@ class DecisionCoordinationService:
             dataclasses.replace(decided, status=AgentStatus.WORKING)
             if decided.status is AgentStatus.REVISING
             else decided)
+
+    async def _revising_a_non_decision(
+            self,
+            context: AgentContext,
+            decided: AgentContext) -> AgentContext | None:
+        """A final draft that is neither a call nor a readable answer, sent back with the fact said.
+
+        A decision is one of two things: a tool call, or an answer the user can read. A final
+        draft that is neither is a non-decision (SPEC.md 6.2): no words and no call, or words the
+        provider cut at its output limit before they ended. It is not an answer, and not a draft
+        the Judge can score, so it is revised exactly as a malformed call is a turn the agent
+        recovers from (6.1). Returned as it was, it used to become the run's answer: an empty
+        payload a host then refused downstream, or the model's own working read as a draft.
+        None when the draft is a decision.
+        """
+        feedback = _non_decision_feedback(decided)
+
+        if feedback is None:
+            return None
+
+        await self.logging_broker.log_process(
+            "Decision", f"Non-decision → {_non_decision_name(decided)}; revising")
+
+        return dataclasses.replace(
+            context,
+            observations=(*context.observations, feedback),
+            status=AgentStatus.REVISING,
+
+            # The discarded draft still cost a model call, and the loop bills the turn from the
+            # context this method hands back (SPEC.md 4.10).
+            prompt_tokens=decided.prompt_tokens,
+            completion_tokens=decided.completion_tokens,
+            usage_is_estimated=decided.usage_is_estimated,
+
+            # What the draft said while it was drafted is the draft's, not the turn before it.
+            narration=decided.narration)
 
     async def _rejected_by_guardians(
             self,
@@ -481,6 +541,32 @@ class DecisionCoordinationService:
         return question_context, True
 
 
+def _non_decision_feedback(decided: AgentContext) -> str | None:
+    if _is_blank(decided.payload):
+        return _EMPTY_REPLY_FEEDBACK
+
+    if _was_cut_off(decided):
+        return _CUT_OFF_REPLY_FEEDBACK.format(decided.completion_tokens)
+
+    return None
+
+
+def _non_decision_name(decided: AgentContext) -> str:
+    return (
+        "empty reply"
+        if _is_blank(decided.payload)
+        else f"reply cut off at the output limit after {decided.completion_tokens} tokens")
+
+
+def _was_cut_off(decided: AgentContext) -> bool:
+    """The provider's own word that it stopped the model, not the model's choice to stop.
+
+    A tool call that arrived whole is a decision whatever the reason says; only a final draft
+    is read against it, and the text path reports no reason, so it is never cut off here.
+    """
+    return _equals_ordinal_ignore_case(decided.finish_reason, _LENGTH_FINISH_REASON)
+
+
 def _contract_rejected() -> AgentStreamEvent:
     return AgentStreamEvent(
         AgentStreamEventType.STATUS,
@@ -537,7 +623,8 @@ def _fresh_of_last_turn(context: AgentContext) -> AgentContext:
         prompt_tokens=0,
         completion_tokens=0,
         usage_is_estimated=False,
-        narration="")
+        narration="",
+        finish_reason="")
 
 
 def _conflict_key(conflict: SkillConflict) -> str:
