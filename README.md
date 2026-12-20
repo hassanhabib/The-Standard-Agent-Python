@@ -150,6 +150,36 @@ agent = StandardAgent.from_json_file("agent.json")
 
 `StandardAgent.document_schema_json()` returns the JSON Schema of the document.
 
+## Self-improvement
+
+`standard_agents.improvements` is the twin of `Standard.Agents.Improvements` (SPEC.md 4.16). An
+agent reads its own failures, proposes one change to itself and keeps it only when a fixed
+evaluator says, by a deterministic rule, that it got better: a case it always failed now passes in
+every run, or it is at least 10% cheaper in time or tokens in every run, and it never loses a case
+it held. Each accepted version proposes the next change, including changes to its own improver
+skill (`improver/improve.md`), which is what makes it recursive.
+
+```python
+from standard_agents.improvements import StandardImprovement, describe
+
+report = await (StandardImprovement()
+                .agent("agents/help-desk")              # agent.json and the files it names: V1
+                .development_cases("cases/development")  # what acceptance is decided on
+                .reserved_cases("cases/reserved")        # never shown to the improver
+                .work_in("rsi-run")                      # versions/Vn, RSI-LOG.md, RSI-REPORT.md
+                .run())
+
+print(describe(report))
+```
+
+The model and its inference settings, the guardians, the perimeter, the limits and observation are
+frozen: a candidate may change only `description`, `skills`, `knowledge`, `consumption` and
+`citeKnowledge`, and files no frozen entry names. The evaluator, the cases and the run's limits
+are outside every version. The run stops at V4, after six attempts or after three in a row without
+acceptance, compares V1 with the last version on the reserved cases, labels a gain that does not
+hold there unconfirmed, logs every attempt and deploys nothing. `trial(...)` compares two
+improvers on the same fresh failure without touching any history.
+
 ## How a run ends
 
 `process_prompt` returns the answer's text. `run` returns how the run ended as well as what it
