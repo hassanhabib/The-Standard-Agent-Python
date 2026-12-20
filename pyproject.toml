@@ -37,7 +37,7 @@ Issues = "https://github.com/hassanhabib/The-Standard-Agent-Python/issues"
 where = ["src"]
 
 [tool.setuptools.package-data]
-standard_agents = ["py.typed", "prompts/guardians/*.md"]
+standard_agents = ["py.typed", "prompts/guardians/*.md", "improvements/prompts/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
