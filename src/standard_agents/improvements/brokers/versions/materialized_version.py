@@ -50,6 +50,12 @@ class MaterializedVersion:
 
         return cls(root, json.dumps(resolved))
 
+    @staticmethod
+    def resolve_in(version: ImprovementVersion, root: str) -> str:
+        """The version's document with every path that names one of its files made absolute
+        under root, for a version whose files already sit in root (a version folder on disk)."""
+        return json.dumps(_resolve(json.loads(version.document), root, list(version.files)))
+
     def __enter__(self) -> MaterializedVersion:
         return self
 

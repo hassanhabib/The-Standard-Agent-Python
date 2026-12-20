@@ -8,7 +8,17 @@ version's snapshot (SPEC.md 4.16). One brain plays both parts, as the frozen bra
 run: asked by the improver's skill, it proposes a skill that tells the agent the answer; asked as
 the agent, it answers from whatever skill it was given."""
 
-from standard_agents.improvements import ImprovementCase, ImprovementLimits, ImprovementVersion, StandardImprovement
+import os
+import shutil
+import tempfile
+import uuid
+
+from standard_agents.improvements import (
+    ImprovementCase,
+    ImprovementLimits,
+    ImprovementVersion,
+    StandardImprovement,
+    adopt)
 from standard_agents.improvements.models.attempts import AttemptDecision
 from standard_agents.improvements.models.improvements import ImprovementStopReason
 
@@ -58,3 +68,25 @@ async def test_should_improve_a_real_agent_by_writing_its_own_skill():
     assert "30 days" in report.versions[-1].files["skills/refunds.md"]
     assert "improver/improve.md" in report.versions[-1].files
     assert report.stop_reason is ImprovementStopReason.MAX_VERSION_REACHED
+
+
+async def test_should_adopt_a_version_folder_reading_its_files_from_that_folder():
+    # given
+    parent = os.path.join(tempfile.gettempdir(), uuid.uuid4().hex)
+    folder = os.path.join(parent, "V2")
+    os.makedirs(os.path.join(folder, "skills"))
+
+    with open(os.path.join(folder, "agent.json"), "w", encoding="utf-8") as file:
+        file.write(DOCUMENT)
+
+    with open(os.path.join(folder, "skills", "refunds.md"), "w", encoding="utf-8") as file:
+        file.write("---\nname: refunds\ndescription: Refund rules.\n---\nThe refund window is 30 days.")
+
+    try:
+        # when
+        outcome = await adopt(folder).on_brain(_brain).run("How long do I have to return an item?")
+
+        # then
+        assert "30 days" in outcome.result
+    finally:
+        shutil.rmtree(parent, ignore_errors=True)

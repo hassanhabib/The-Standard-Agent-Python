@@ -10,6 +10,7 @@ from standard_agents.improvements.models.improvements import ImprovementLimits, 
 from standard_agents.improvements.models.versions import ImprovementVersion
 from standard_agents.improvements.standard_improvement import (
     StandardImprovement,
+    adopt,
     describe,
     load_cases,
     load_version)
@@ -20,6 +21,7 @@ __all__ = [
     "ImprovementReport",
     "ImprovementVersion",
     "StandardImprovement",
+    "adopt",
     "describe",
     "load_cases",
     "load_version"]

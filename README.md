@@ -160,7 +160,7 @@ it held. Each accepted version proposes the next change, including changes to it
 skill (`improver/improve.md`), which is what makes it recursive.
 
 ```python
-from standard_agents.improvements import StandardImprovement, describe
+from standard_agents.improvements import StandardImprovement, adopt, describe
 
 report = await (StandardImprovement()
                 .agent("agents/help-desk")              # agent.json and the files it names: V1
@@ -170,6 +170,8 @@ report = await (StandardImprovement()
                 .run())
 
 print(describe(report))
+
+agent = adopt(f"rsi-run/versions/{report.recommended.name}")   # its files read from that folder
 ```
 
 The model and its inference settings, the guardians, the perimeter, the limits and observation are

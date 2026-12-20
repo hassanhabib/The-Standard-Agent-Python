@@ -38,6 +38,7 @@ from standard_agents.improvements.brokers.snapshots.snapshot_broker import (
     FileSnapshotBroker,
     InMemorySnapshotBroker,
     SnapshotBroker)
+from standard_agents.improvements.brokers.versions.materialized_version import MaterializedVersion
 from standard_agents.improvements.models.cases import ImprovementCase
 from standard_agents.improvements.models.evaluations import CaseObservation
 from standard_agents.improvements.models.exceptions import InvalidImprovementCoordinationException
@@ -309,6 +310,16 @@ def load_version(folder: str) -> ImprovementVersion:
                 files[path] = file.read()
 
     return ImprovementVersion("V1", None, document, dict(sorted(files.items())))
+
+
+def adopt(folder: str) -> StandardAgent:
+    """Composes the agent a version folder holds, such as rsi-run/versions/V2: every path its
+    document names among the version's files is read from that folder, whatever the current
+    directory. Adopting a version is the host's act; nothing is deployed for it. Keep chaining
+    host code (the brain's key, tools) after it."""
+    root = os.path.abspath(folder)
+
+    return StandardAgent.from_json(MaterializedVersion.resolve_in(load_version(root), root))
 
 
 def load_cases(folder: str) -> list[ImprovementCase]:
