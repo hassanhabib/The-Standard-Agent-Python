@@ -22,6 +22,11 @@ class FileSkillBroker(SkillBroker):
         self._skills_path = skills_path
         self._search_pattern = search_pattern
 
+    @property
+    def skills_path(self) -> str:
+        """The folder this broker reads, for self-improvement (SPEC.md 4.16) to copy and rewrite."""
+        return self._skills_path
+
     async def select_skills(self) -> Sequence[Skill]:
         return await asyncio.to_thread(self._select_skills)
 

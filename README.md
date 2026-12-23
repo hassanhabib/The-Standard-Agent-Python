@@ -150,6 +150,58 @@ agent = StandardAgent.from_json_file("agent.json")
 
 `StandardAgent.document_schema_json()` returns the JSON Schema of the document.
 
+## Self-improvement
+
+`standard_agents.improvements` is the twin of `Standard.Agents.Improvements` (SPEC.md 4.16). An
+agent reads its own failures, proposes one change to itself and keeps it only when a fixed
+evaluator says, by a deterministic rule, that it got better: a case it always failed now passes in
+every run, or it is at least 10% cheaper in time or tokens in every run, and it never loses a case
+it held. Each accepted version proposes the next change, including changes to its own improver
+skill (`improver/improve.md`), which is what makes it recursive.
+
+```python
+from standard_agents import StandardAgent
+
+agent = (StandardAgent()
+         .brain("https://api.peerllm.com/v1/", key, "LLooMA2.0")
+         .skills("skills")
+         .practice("cases/practice")   # what it learns from
+         .exam("cases/exam"))          # what it never sees while learning
+
+improvement = await agent.recursive_improve(rounds=3)
+print(improvement.summary)
+
+await improvement.save()               # write the better skills to disk
+```
+
+Each round it studies what it got wrong in practice and rewrites its own skills, and the change is
+kept only by the rule below. The same agent switches to its improved skills only if it does better
+on the exam than before, and nothing is written to disk until `save()`. The same engine improves an
+agent kept as a document:
+
+```python
+from standard_agents.improvements import StandardImprovement, adopt, describe
+
+report = await (StandardImprovement()
+                .agent("agents/help-desk")              # agent.json and the files it names: V1
+                .development_cases("cases/development")  # what acceptance is decided on
+                .reserved_cases("cases/reserved")        # never shown to the improver
+                .work_in("rsi-run")                      # versions/Vn, RSI-LOG.md, RSI-REPORT.md
+                .run())
+
+print(describe(report))
+
+agent = adopt(f"rsi-run/versions/{report.recommended.name}")   # its files read from that folder
+```
+
+The model and its inference settings, the guardians, the perimeter, the limits and observation are
+frozen: a candidate may change only `description`, `skills`, `knowledge`, `consumption` and
+`citeKnowledge`, and files no frozen entry names. The evaluator, the cases and the run's limits
+are outside every version. The run stops at V4, after six attempts or after three in a row without
+acceptance, compares V1 with the last version on the reserved cases, labels a gain that does not
+hold there unconfirmed, logs every attempt and deploys nothing. `trial(...)` compares two
+improvers on the same fresh failure without touching any history.
+
 ## How a run ends
 
 `process_prompt` returns the answer's text. `run` returns how the run ended as well as what it

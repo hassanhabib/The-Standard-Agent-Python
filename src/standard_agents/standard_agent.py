@@ -24,7 +24,7 @@ from collections.abc import (
 from contextlib import contextmanager
 from datetime import timedelta
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from standard_agents._standard_agent_composition import (
     advertised,
@@ -218,6 +218,9 @@ from standard_agents.tools.agent_tool import AgentTool
 from standard_agents.tools.remember_tool import RememberTool
 from standard_agents.tools.tool import Tool
 
+if TYPE_CHECKING:
+    from standard_agents.improvements.improvement import Improvement
+
 _ANTHROPIC_API_URL = "https://api.anthropic.com/"
 
 
@@ -269,6 +272,8 @@ class StandardAgent(Agent):
         self._audit_payloads = False
         self._memory_path = "memory.txt"
         self._memory_disabled = False
+        self._practice_path: str | None = None
+        self._exam_path: str | None = None
         self._knowledge_path = "Knowledge"
         self._knowledge_pattern = "*.md"
         self._knowledge_max_results = 3
@@ -352,6 +357,68 @@ class StandardAgent(Agent):
             self._skill_sources.append(FileSkillBroker(_beside_the_process(path)))
 
         return self
+
+    def practice(self, folder: str) -> StandardAgent:
+        """The cases the agent learns from (SPEC.md 4.16): a folder of case documents, resolved
+        like skills. Each round it reads what it got wrong here and rewrites its own skills."""
+        with self._configuring():
+            self._practice_path = _beside_the_process(folder)
+
+        return self
+
+    def exam(self, folder: str) -> StandardAgent:
+        """The cases the agent is tested on and never sees while it learns, resolved the same
+        way. It keeps what it learned only when it does better here than before."""
+        with self._configuring():
+            self._exam_path = _beside_the_process(folder)
+
+        return self
+
+    async def recursive_improve(
+            self,
+            rounds: int = 3,
+            *,
+            cancellation: asyncio.Event | None = None) -> Improvement:
+        """The agent improves itself (SPEC.md 4.16). Each round it studies its practice failures,
+        rewrites its own skills (and may rewrite how it improves), and the change is kept only if
+        it does better on every practice run. Each kept version runs the next round. At the end it
+        sits the exam: only if it does better there than before does this agent switch to its
+        improved skills. Its brain, tools, guardians and limits never change, and nothing is
+        written to disk until Improvement.save()."""
+        from standard_agents.improvements.improvement import improve
+
+        return await improve(self, rounds, cancellation)
+
+    # The seam self-improvement works through (SPEC.md 4.16): which skill folders the agent
+    # reads, running it on other folders without its memory, and a sibling with the same brain
+    # and nothing else. The skills are the part a version may rewrite; the rest stays this
+    # agent's own, so no candidate can reach it.
+    def _skill_folders(self) -> list[str]:
+        with self._composition_lock:
+            return [source.skills_path for source in self._skill_sources
+                    if isinstance(source, FileSkillBroker)]
+
+    def _replace_skill_folders(self, folders: Sequence[str], memory_disabled: bool) -> None:
+        with self._configuring():
+            kept = [source for source in self._skill_sources if not isinstance(source, FileSkillBroker)]
+            self._skill_sources = [FileSkillBroker(folder) for folder in folders] + kept
+            self._memory_disabled = memory_disabled
+
+    def _brain_only(self) -> StandardAgent:
+        with self._composition_lock:
+            sibling = StandardAgent()
+            sibling._brain_settings = self._brain_settings
+            sibling._generator_broker = self._generator_broker
+            sibling._generator_broker_v1 = self._generator_broker_v1
+            sibling._native_brain_source = self._native_brain_source
+            sibling._max_turns = self._max_turns
+            sibling._budget = self._budget
+            sibling._usage_broker = self._usage_broker
+            sibling._resilience_broker = self._resilience_broker
+            sibling._http_handler_source = self._http_handler_source
+            sibling._memory_disabled = True
+
+            return sibling
 
     def constitution(self, path: str) -> StandardAgent:
         """The ethical constitution: a Markdown file prepended to every guardian rubric (Gate and
