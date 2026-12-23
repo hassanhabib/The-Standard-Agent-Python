@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -43,8 +44,15 @@ class AgentProposalBroker(ProposalBroker):
     part. It keeps the brain and the limits and nothing else: it answers with a proposal and acts
     on nothing. The request is the prompt, as JSON; the reply is read as JSON."""
 
-    def __init__(self, compose: Callable[[StandardAgent], StandardAgent] | None = None) -> None:
+    def __init__(
+            self,
+            compose: Callable[[StandardAgent], StandardAgent] | None = None,
+            *,
+            brain_source: Callable[[], StandardAgent] | None = None) -> None:
+        """brain_source: an improver that thinks with an agent's brain rather than a document's,
+        for an agent composed in code that improves itself."""
         self._compose = compose or (lambda agent: agent)
+        self._brain_source = brain_source
 
     async def propose(self, request: ProposalRequest, cancellation: asyncio.Event | None) -> Proposal:
         def as_improver(document: dict[str, Any]) -> dict[str, Any]:
@@ -54,7 +62,9 @@ class AgentProposalBroker(ProposalBroker):
             return improver
 
         with MaterializedVersion.create(request.improver, as_improver) as materialized:
-            improver = self._compose(StandardAgent.from_json(materialized.document))
+            improver = (self._compose(StandardAgent.from_json(materialized.document))
+                        if self._brain_source is None
+                        else self._brain_source().skills(os.path.join(materialized.root, IMPROVER_FOLDER)))
             stream = improver.run_stream(json.dumps(_prompt(request)), cancellation=cancellation)
             tokens = 0
 

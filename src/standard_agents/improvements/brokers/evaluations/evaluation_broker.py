@@ -60,32 +60,72 @@ class AgentEvaluationBroker(EvaluationBroker):
 
         with MaterializedVersion.create(version) as materialized:
             agent = self._compose(StandardAgent.from_json(materialized.document))
-            started = time.perf_counter()
-            stream = agent.run_stream(improvement_case.prompt, cancellation=cancellation)
-            tokens = 0
-            failed_calls = 0
-            tool_calls: list[str] = []
-
-            async for stream_event in stream:
-                if stream_event.usage is not None:
-                    tokens = stream_event.usage.total_tokens
-
-                signal = stream_event.signal
-
-                if signal is None:
-                    continue
-
-                if signal.kind is AgentSignalKind.TOOL_STARTED:
-                    tool_calls.extend(signal.subjects)
-                elif signal.kind in (AgentSignalKind.TOOL_DENIED, AgentSignalKind.APPROVAL_REQUIRED):
-                    failed_calls += max(1, len(signal.subjects))
-
+            observation = await observe(agent, improvement_case.prompt, cancellation)
             await agent.aclose()
 
-            return CaseObservation(
-                stream.outcome.result,
-                stream.outcome.status,
-                timedelta(seconds=time.perf_counter() - started),
-                tokens,
-                tool_calls,
-                failed_calls)
+            return observation
+
+
+async def observe(
+        agent: StandardAgent,
+        prompt: str,
+        cancellation: asyncio.Event | None) -> CaseObservation:
+    """One case run on the streamed door, read from what the loop already says: tokens from the
+    usage event (4.14.1), acts from the signals (4.14.2)."""
+    started = time.perf_counter()
+    stream = agent.run_stream(prompt, cancellation=cancellation)
+    tokens = 0
+    failed_calls = 0
+    tool_calls: list[str] = []
+
+    async for stream_event in stream:
+        if stream_event.usage is not None:
+            tokens = stream_event.usage.total_tokens
+
+        signal = stream_event.signal
+
+        if signal is None:
+            continue
+
+        if signal.kind is AgentSignalKind.TOOL_STARTED:
+            tool_calls.extend(signal.subjects)
+        elif signal.kind in (AgentSignalKind.TOOL_DENIED, AgentSignalKind.APPROVAL_REQUIRED):
+            failed_calls += max(1, len(signal.subjects))
+
+    return CaseObservation(
+        stream.outcome.result,
+        stream.outcome.status,
+        timedelta(seconds=time.perf_counter() - started),
+        tokens,
+        tool_calls,
+        failed_calls)
+
+
+class SelfEvaluationBroker(EvaluationBroker):
+    """The evaluator for an agent that improves itself (SPEC.md 4.16): the agent itself runs the
+    case, on the version's skill folders and without its memory, so no case leaves anything behind
+    for the next. Its brain, tools, guardians and limits are its own and stay as they are. Its own
+    folders and memory are put back after every case, whatever the case did."""
+
+    def __init__(self, agent: StandardAgent) -> None:
+        self._agent = agent
+        self._gate = asyncio.Lock()
+
+    async def run_case(
+            self,
+            version: ImprovementVersion,
+            improvement_case: ImprovementCase,
+            cancellation: asyncio.Event | None) -> CaseObservation:
+        from standard_agents.improvements.brokers.versions.self_version import folders
+
+        async with self._gate:
+            own_folders = self._agent._skill_folders()
+            own_memory_disabled = self._agent._memory_disabled
+
+            try:
+                with MaterializedVersion.create(version) as materialized:
+                    self._agent._replace_skill_folders(folders(version, materialized.root), True)
+
+                    return await observe(self._agent, improvement_case.prompt, cancellation)
+            finally:
+                self._agent._replace_skill_folders(own_folders, own_memory_disabled)

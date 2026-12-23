@@ -5,6 +5,7 @@
 
 """Recursive self-improvement for agents (SPEC.md 4.16)."""
 
+from standard_agents.improvements.improvement import Improvement, ImprovementAnswer
 from standard_agents.improvements.models.cases import ImprovementCase
 from standard_agents.improvements.models.improvements import ImprovementLimits, ImprovementReport
 from standard_agents.improvements.models.versions import ImprovementVersion
@@ -16,6 +17,8 @@ from standard_agents.improvements.standard_improvement import (
     load_version)
 
 __all__ = [
+    "Improvement",
+    "ImprovementAnswer",
     "ImprovementCase",
     "ImprovementLimits",
     "ImprovementReport",

@@ -160,6 +160,26 @@ it held. Each accepted version proposes the next change, including changes to it
 skill (`improver/improve.md`), which is what makes it recursive.
 
 ```python
+from standard_agents import StandardAgent
+
+agent = (StandardAgent()
+         .brain("https://api.peerllm.com/v1/", key, "LLooMA2.0")
+         .skills("skills")
+         .practice("cases/practice")   # what it learns from
+         .exam("cases/exam"))          # what it never sees while learning
+
+improvement = await agent.recursive_improve(rounds=3)
+print(improvement.summary)
+
+await improvement.save()               # write the better skills to disk
+```
+
+Each round it studies what it got wrong in practice and rewrites its own skills, and the change is
+kept only by the rule below. The same agent switches to its improved skills only if it does better
+on the exam than before, and nothing is written to disk until `save()`. The same engine improves an
+agent kept as a document:
+
+```python
 from standard_agents.improvements import StandardImprovement, adopt, describe
 
 report = await (StandardImprovement()
